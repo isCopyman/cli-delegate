@@ -18,6 +18,28 @@ Unrelated new work: `run --fresh`, never `resume` onto the last thread.
 
 Do **not** spawn the same CLI as this host unless the user passed Claude `--settings` (a stored name or a file) or `--allow-nested`.
 
+Claude, Codex, and Grok `run` / `resume` keep one child process open and can take more turns until the job is idle. Cursor, and any run with `--schema`, stays one-shot: the child exits after each turn.
+
+### Send into a running job
+
+`send` returns when the message is queued. It does not wait for the child.
+
+```bash
+node "/absolute/path/to/this-skill/scripts/cli-delegate.mjs" send --id "<JOB_ID>" --mode now|next|interrupt --prompt-file "<ABS_TEXT>"
+```
+
+| `--mode` | When a turn is running | When nothing is running |
+|---|---|---|
+| `now` | Inject at the next tool boundary. The same turn's reply includes this text. | Same as `next`. |
+| `next` | New turn after the current one, same session. | Start that turn now. |
+| `interrupt` | Stop the current turn, then start a new turn with this text. | Same as `next`. |
+
+Cursor and `--schema` cannot inject. `now` is accepted and run as `next`; the receipt and `messages[].delivery` say `fallback-next`. `next` waits for the child to exit, then resumes. `interrupt` kills the child, then resumes.
+
+`messages[].delivery` is `steered`, `queued`, `interrupted`, `fallback-next`, or `failed`. `status` adds `inboxPending` and `deliveries` (last 10). A finished job returns `error: "job_finished"` — use `resume`. The runner exits once, when no turn is running and the inbox is empty. `--timeout` and `extend` cover the whole job. On timeout the current turn stops, later messages stay queued, and `status` is `partial`.
+
+The final JSON keeps the old fields. `result` is the last turn's reply. Also: `turns` (`index`, `trigger` of `initial` or a message id, `status`, `result`) and `messages` (`messageId`, `mode`, `delivery`, `at`).
+
 This skill is for **host agents** (Claude Code, Codex, Grok, Cursor), not a human CLI.
 
 The runner is `scripts/cli-delegate.mjs` in the same folder as this `SKILL.md`. Call it with `node` and an **absolute path**. Parse JSON on stdout. No interactive TUI.
@@ -92,10 +114,10 @@ Same wrap for every child: let the process finish, parse its machine output in t
 
 | Child | What we wait on | `sessionId` | `result` |
 |---|---|---|---|
-| Grok | `--output-format json` (one object) | `sessionId` (also pre-assigned) | `structuredOutput` else `text` |
-| Claude | `--output-format json` (one object) | `session_id` (also pre-assigned) | `.result` |
-| Cursor | `--output-format json` (one object) | `chat_id` / `session_id` | `.result` |
-| Codex | `exec --json` (jsonl, parsed after exit) | `thread_id` on `thread.started` | last `agent_message` |
+| Grok | live ACP (`agent stdio`) until the job is idle. `--schema` stays one JSON object | `session/new` id (one-shot also pre-assigns `--session-id`) | last turn's text |
+| Claude | live stream-json until the job is idle. `--schema` stays one JSON object | pre-assigned `--session-id` | last turn's `.result` |
+| Cursor | one JSON object per turn. `send` resumes | `chat_id` / `session_id` | last turn's `.result` |
+| Codex | live `app-server` until the job is idle. `--schema` stays `exec --json` | thread id | last turn's `agent_message` |
 
 Do **not** peek mid-run for NDJSON; there is none in the host shell. Want tools, thoughts, or command dumps? `list --cli <name> --cwd "<ABS_CWD>"` then Read/Grep **slices** of a non-null `path` (Grok `updates.jsonl`, Claude project jsonl, Cursor `agent-transcripts`, Codex `rollout-*.jsonl`). Never slurp. `extract --file` if you only want spoken turns. Claude/Cursor/Grok store transcripts in a folder named after that cwd. Codex does not — rollouts live under `~/.codex/sessions/YYYY/MM/DD/`; discovery checks file activity and filters transcript cwd.
 
@@ -189,7 +211,9 @@ Do not turn this into Teams / mailbox / wait / fan-in. Tools like Orca and Herdr
   "continued": false,
   "result": "...",
   "warnings": [],
-  "worktreePath": null
+  "worktreePath": null,
+  "turns": [{ "index": 0, "trigger": "initial", "status": "completed", "result": "..." }],
+  "messages": []
 }
 ```
 
@@ -201,7 +225,7 @@ Do not turn this into Teams / mailbox / wait / fan-in. Tools like Orca and Herdr
 
 - Two timeouts: runner `--timeout` (50 min, `extend` can add more) vs host shell (set once to the ceiling: Grok omit/`timeout: 0`, else 10 h). Cancel by stopping the host shell.
 - Do not assume every host will ping you when the child exits. Grok and Claude usually will; Codex often will not. Read stdout JSON if you were waiting; otherwise `status` / `show`.
-- Children have no stdin for permission prompts. Default is auto-approve; `--read-only` opts out. Codex write uses `--dangerously-bypass-approvals-and-sandbox` (its workspace-write sandbox blocks `.git`); `--read-only` stays `read-only`.
+- The host does not drive a permission TUI. Write mode auto-approves; `--read-only` refuses writes. Codex write is full access (`danger-full-access` / `--dangerously-bypass-approvals-and-sandbox`; its workspace-write sandbox blocks `.git`). Claude write on the live path is `--permission-mode bypassPermissions`. Grok write passes `--always-approve`.
 - Windows: `cursor-agent`, never bare `agent` (collides with Grok).
 - Windows Git Bash: the `node` path must use forward slashes (`C:/Users/...`), not backslashes. Do not wrap the child CLI in `bash.exe`. Python one-liners in Git Bash often print GBK as mojibake — set `PYTHONIOENCODING=utf-8` and `PYTHONUTF8=1`, or use `pwsh`.
 - State: `%LOCALAPPDATA%/cli-delegate` or `~/.local/share/cli-delegate` (`CLI_DELEGATE_HOME`). User config is `config.json` there — see **User config**.

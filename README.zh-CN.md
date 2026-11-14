@@ -120,9 +120,19 @@ node .\skills\cli-delegate\scripts\cli-delegate.mjs run --cli grok --cwd $PWD --
 
 ### 后台长任务
 
-把 `run` 丢进宿主的 background shell（Grok / Claude 能 park 被跟踪的任务）。Codex 当宿主时后台结束往往不会叫醒下一轮——前台长 `exec` 即可。醒不醒都无所谓：结果在 stdout JSON 和 `status` / `show` 里，不会丢。四家都是同一套：等 child 跑完，在 runner 里 parse，stdout 只打一份 JSON。Grok/Claude/Cursor 是一份终态 JSON；Codex 的 `--json` 是 jsonl，等进程退出再抽 `thread_id` 和最后一句 `agent_message`。宿主 shell 看不到那条流。要看工具/思考：`sessions --cli` 再 Read/Grep jsonl 切片，或 `extract`。
+把 `run` 丢进宿主的 background shell（Grok / Claude 能 park 被跟踪的任务）。Codex 当宿主时后台结束往往不会叫醒下一轮——前台长 `exec` 即可。醒不醒都无所谓：结果在 stdout JSON 和 `status` / `show` 里，不会丢。runner 结束时 stdout 仍只打一份 JSON。Claude、Codex、Grok 会把常驻 stdio 会话留到任务空闲；Cursor 和 `--schema` 仍是一次性（一份终态 JSON，或 Codex jsonl，退出后再抽 `thread_id` 和最后一句 `agent_message`）。宿主 shell 看不到子进程那条流。要看工具/思考：`sessions --cli` 再 Read/Grep jsonl 切片，或 `extract`。
 
 两层超时（此 timeout 非彼 timeout）：**runner** `--timeout`（默认 50 分钟，可用 `extend --id <jobId>` 续）vs **宿主 shell**（一次设到顶，一般不能续）。Grok：省略或 `timeout: 0`；必须填数字就 10 小时（`36000000`），不要 2 小时。宿主先死，`extend` 救不了。进行中的 `jobId` 看 `status`（`running`）；`run` 的 JSON 要等子进程结束才有。
+
+Claude、Codex、Grok 走常驻协议（stream-json、`app-server`、ACP `stdio`），一个子进程里可以多轮。Cursor 和任何带 `--schema` 的运行仍是一次性：每轮子进程退出后再续。
+
+```powershell
+node .\skills\cli-delegate\scripts\cli-delegate.mjs send --id <jobId> --mode now --prompt-file .\more.md
+node .\skills\cli-delegate\scripts\cli-delegate.mjs send --id <jobId> --mode next --prompt "follow up"
+node .\skills\cli-delegate\scripts\cli-delegate.mjs send --id <jobId> --mode interrupt --prompt "stop and do this instead"
+```
+
+`now` 插进当前回合。`next` 等这一轮结束再开一轮。`interrupt` 打断当前回合，并用这条消息开新一轮。Cursor 和 `--schema` 没有插话：`now` 会当成 `next` 排队，回执里的 `delivery` 是 `fallback-next`。`send` 立刻返回 `{status:"accepted", messageId}`，不等投递。任务已经结束则返回 `job_finished`，用 `resume`。`status` 会带 `inboxPending` 和最近的 `deliveries`。最终 JSON 在原字段外增加 `turns` 和 `messages`；`result` 仍是最后一轮的回复。`--timeout` / `extend` 覆盖整次任务的所有回合。
 
 `--worktree-name ui` 是持久并行环境（同一仓库另一份文件）。还要续跑就不要删这个目录。干净且没有独有 commit 时，新的 `run` 会快进对齐当前 checkout；`resume` 不会快进。
 

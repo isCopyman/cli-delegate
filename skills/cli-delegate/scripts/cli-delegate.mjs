@@ -19,20 +19,18 @@ import {
 } from "./lib/config.mjs"
 import {
   CLI_NAMES,
-  buildInvocation,
   defaultTimeoutMs,
-  interpretOutput,
   missingBinaryHint,
   nestedHostBlocked,
   normalizeCli,
   probeBinary,
   resolveBinary,
-  tmpCleanup,
 } from "./lib/backends.mjs"
+import { enqueueInbox, inboxSummary, isSendMode } from "./lib/inbox.mjs"
+import { runLiveJob, runOneshotJob, usesLive } from "./lib/live-run.mjs"
 import { effortHint, modelListArgs, parseModelList } from "./lib/models.mjs"
 import { extractTranscript } from "./lib/extract.mjs"
 import { previewPrompt } from "./lib/parse.mjs"
-import { listNativeSessions } from "./lib/sessions.mjs"
 import { loadSchemaObject } from "./lib/schema.mjs"
 import { DEFAULT_TIMEOUT_MS, pidRunning, runProcess } from "./lib/spawn.mjs"
 import { prepareWorktree } from "./lib/worktree.mjs"
@@ -56,6 +54,7 @@ import {
 const USAGE = `Usage:
   node cli-delegate.mjs run --cli <grok|cursor|claude|codex> [options] <prompt>
   node cli-delegate.mjs resume --cli <grok|cursor|claude|codex> [--id <session>] [prompt]
+  node cli-delegate.mjs send --id <jobId> --mode now|next|interrupt (--prompt "…" | --prompt-file <abs>)
   node cli-delegate.mjs status [--cli <name>] [--cwd <dir>]
   node cli-delegate.mjs show <jobId>
   node cli-delegate.mjs extend [--id <jobId>] [--timeout <ms>]
@@ -242,60 +241,14 @@ function prepareDelegate(options) {
   }
 }
 
-async function executePrepared(prepared, options, spawnOpts = {}) {
-  let invocation
-  try {
-    invocation = buildInvocation(prepared.cli, {
-      prompt: prepared.prompt,
-      cwd: options.cwd,
-      write: !options.readOnly,
-      readOnly: options.readOnly,
-      resumeId: prepared.resumeId,
-      continueLast: prepared.continueLast,
-      model: options.model,
-      effort: options.effort,
-      settings: options.settings,
-      extraArgs: options.extraArgs,
-      schema: options.schema,
-    })
-  } catch (error) {
-    fail(error instanceof ArgError ? error.message : error.message)
-  }
-
-  let spawned
-  let lastMessage = ""
-  try {
-    spawned = await runProcess(prepared.binary, invocation.args, {
-      cwd: options.cwd,
-      timeoutMs: spawnOpts.timeoutMs ?? options.timeoutMs ?? defaultTimeoutMs(prepared.cli),
-      input: invocation.input,
-      extendPath: spawnOpts.extendPath,
-      onSpawn: spawnOpts.onSpawn,
-    })
-    if (invocation.lastMessageFile) {
-      try {
-        lastMessage = fs.readFileSync(invocation.lastMessageFile, "utf8")
-      } catch {
-        lastMessage = ""
-      }
-    }
-  } finally {
-    tmpCleanup(invocation.promptFile, invocation.lastMessageFile)
-  }
-
-  const interpreted = interpretOutput(
-    prepared.cli,
-    spawned.stdout,
-    spawned.stderr,
-    invocation.assignedSessionId,
-    lastMessage
-  )
-  if (!interpreted.sessionId) {
-    const newest = listNativeSessions(prepared.cli, options.cwd, { limit: 1 })[0]
-    if (newest?.id) interpreted.sessionId = newest.id
-  }
-  const status = spawned.exitCode === 0 ? "success" : spawned.exitCode === 124 ? "partial" : "error"
-  return { spawned, interpreted, status, resumeId: prepared.resumeId, continueLast: prepared.continueLast }
+function touchJob(jobId, patch) {
+  const current = getJob(jobId)
+  if (!current) return
+  recordJob({
+    ...current,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  })
 }
 
 async function runDelegate(options) {
@@ -316,8 +269,8 @@ async function runDelegate(options) {
     worktreeKind: options.worktreeKind || null,
     binary: prepared.binary,
     sessionId: null,
-    resumeId: null,
-    continued: Boolean(prepared.resumeId),
+    resumeId: prepared.resumeId || null,
+    continued: Boolean(prepared.resumeId || prepared.continueLast),
     status: "running",
     exitCode: null,
     promptPreview: previewPrompt(prepared.prompt),
@@ -326,23 +279,35 @@ async function runDelegate(options) {
     pid: null,
     deadline,
   })
-  const { spawned, interpreted, status, resumeId, continueLast } = await executePrepared(
-    prepared,
-    options,
-    {
-      timeoutMs,
-      extendPath: jobExtendPath(jobId),
-      onSpawn(pid) {
-        const current = getJob(jobId)
-        if (!current) return
-        recordJob({
-          ...current,
-          pid,
-          updatedAt: new Date().toISOString(),
-        })
-      },
-    }
-  )
+  const spec = {
+    cli: prepared.cli,
+    binary: prepared.binary,
+    prompt: prepared.prompt,
+    cwd: options.cwd,
+    env: process.env,
+    write: !options.readOnly,
+    readOnly: Boolean(options.readOnly),
+    resumeId: prepared.resumeId,
+    continueLast: prepared.continueLast,
+    model: options.model,
+    effort: options.effort,
+    settings: options.settings,
+    extraArgs: options.extraArgs,
+    schema: options.schema,
+    jobId,
+    deadlineAt: until,
+    extendPath: jobExtendPath(jobId),
+    onSpawn(pid) {
+      touchJob(jobId, { pid })
+    },
+    onSession(sessionId) {
+      touchJob(jobId, { sessionId })
+    },
+  }
+  const outcome = usesLive(prepared.cli, options)
+    ? await runLiveJob(spec)
+    : await runOneshotJob(spec)
+  const continued = Boolean(prepared.resumeId || prepared.continueLast)
   const job = {
     id: jobId,
     cli: prepared.cli,
@@ -352,38 +317,40 @@ async function runDelegate(options) {
     worktreeName: options.worktreeName || null,
     worktreeKind: options.worktreeKind || null,
     binary: prepared.binary,
-    sessionId: interpreted.sessionId,
-    resumeId: resumeId || null,
-    continued: Boolean(resumeId || continueLast),
-    status,
-    exitCode: spawned.exitCode,
+    sessionId: outcome.sessionId,
+    resumeId: prepared.resumeId || null,
+    continued,
+    status: outcome.status,
+    exitCode: outcome.exitCode,
     promptPreview: previewPrompt(prepared.prompt),
     createdAt: startedAt,
     updatedAt: new Date().toISOString(),
-    pid: spawned.pid,
+    pid: getJob(jobId)?.pid ?? null,
     deadline,
   }
-  writeJobResult(jobId, interpreted.result)
+  writeJobResult(jobId, outcome.result)
   recordJob(job)
 
   const payload = {
-    status,
+    status: outcome.status,
     cli: prepared.cli,
     cwd: options.cwd,
     jobId,
-    sessionId: interpreted.sessionId,
-    continued: job.continued,
-    exitCode: spawned.exitCode,
-    result: interpreted.result,
+    sessionId: outcome.sessionId,
+    continued,
+    exitCode: outcome.exitCode,
+    result: outcome.result,
     warnings: prepared.warnings || [],
     worktreePath: options.worktreePath || null,
     worktreeKind: options.worktreeKind || null,
+    turns: outcome.turns,
+    messages: outcome.messages,
   }
-  if (status !== "success") {
-    payload.error = clipText(spawned.stderr) || `exit ${spawned.exitCode}`
+  if (outcome.status !== "success") {
+    payload.error = clipText(outcome.error) || `exit ${outcome.exitCode}`
   }
   process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`)
-  process.exit(status === "success" ? 0 : spawned.exitCode === 124 ? 124 : 1)
+  process.exit(outcome.status === "success" ? 0 : outcome.status === "partial" ? 124 : 1)
 }
 
 function cmdExtend(options) {
@@ -436,9 +403,46 @@ function cmdExtend(options) {
   )
 }
 
+function cmdSend(options) {
+  const id = options.resumeId || options.positional[0]
+  if (!id) fail("Pass --id <jobId>.")
+  if (!isSendMode(options.mode)) fail("Pass --mode now, next, or interrupt.")
+  const job = getJob(id)
+  if (!job) fail(`Unknown job ${id}`)
+  if (job.status !== "running") {
+    fail("job_finished", {
+      hint: "Job has finished. Use resume.",
+      jobId: job.id,
+    })
+  }
+  let prompt
+  try {
+    prompt = loadPrompt(options)
+  } catch (error) {
+    fail(error instanceof ArgError ? error.message : error.message)
+  }
+  if (!prompt) fail("A prompt is required. Pass --prompt or --prompt-file.")
+  let message
+  try {
+    message = enqueueInbox(job.id, { mode: options.mode, prompt })
+  } catch (error) {
+    fail(error.message)
+  }
+  process.stdout.write(
+    `${JSON.stringify(
+      { status: "accepted", messageId: message.messageId, jobId: job.id, mode: options.mode },
+      null,
+      2
+    )}\n`
+  )
+}
+
 function cmdStatus(options) {
   const cli = options.cli ? requireCli(options.cli) : null
-  const jobs = listJobs({ cli, cwd: options.cwd, limit: 20 })
+  const jobs = listJobs({ cli, cwd: options.cwd, limit: 20 }).map((job) => {
+    const summary = inboxSummary(job.id)
+    return { ...job, inboxPending: summary.pending, deliveries: summary.deliveries }
+  })
   const last = cli ? lastSession(cli, options.cwd) : null
   process.stdout.write(
     `${JSON.stringify({ status: "success", cli, cwd: options.cwd, lastSessionId: last, jobs }, null, 2)}\n`
@@ -615,6 +619,8 @@ if (!parsed.command || parsed.help || parsed.command === "help") {
 
 if (parsed.command === "run" || parsed.command === "resume") {
   await runDelegate(parsed)
+} else if (parsed.command === "send") {
+  cmdSend(parsed)
 } else if (parsed.command === "status") {
   cmdStatus(parsed)
 } else if (parsed.command === "which") {

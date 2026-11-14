@@ -82,7 +82,16 @@ export function powershellExe(env = process.env) {
  * Keep argv intact on Windows. `.cmd` through `shell: true` splits prompts
  * on spaces (`codex exec` saw `test.` as a flag).
  */
-export function planSpawn(binary, args, env = process.env) {
+function nodeScriptSpawn(jsPath, args, env) {
+  return {
+    command: env.NODE_BINARY || process.execPath,
+    args: [jsPath, ...args],
+    shell: false,
+    windowsVerbatimArguments: false,
+  }
+}
+
+export function planSpawn(binary, args, env = process.env, options = {}) {
   if (process.platform !== "win32") {
     return { command: binary, args, shell: false, windowsVerbatimArguments: false }
   }
@@ -99,6 +108,11 @@ export function planSpawn(binary, args, env = process.env) {
     }
   }
   if (ext === ".cmd" || ext === ".bat") {
+    const npmJs = readNpmCmdShim(binary)
+    // PowerShell -File does not hand our stdin pipe to the node process it
+    // starts. A live driver has to keep writing to the child, so prefer the
+    // npm shim's .js target whenever the caller needs stdin.
+    if (options.stdin && npmJs) return nodeScriptSpawn(npmJs, args, env)
     const dir = path.dirname(binary)
     const siblingPs1 = path.join(dir, `${path.basename(binary, ext)}.ps1`)
     const cursorPs1 = path.join(dir, "cursor-agent.ps1")
@@ -115,15 +129,7 @@ export function planSpawn(binary, args, env = process.env) {
         windowsVerbatimArguments: false,
       }
     }
-    const npmJs = readNpmCmdShim(binary)
-    if (npmJs) {
-      return {
-        command: env.NODE_BINARY || process.execPath,
-        args: [npmJs, ...args],
-        shell: false,
-        windowsVerbatimArguments: false,
-      }
-    }
+    if (npmJs) return nodeScriptSpawn(npmJs, args, env)
     const doubleEscape = /node_modules[\\/].bin[\\/][^\\/]+\.cmd$/i.test(binary)
     const line = [
       escapeWinCmdCommand(path.normalize(binary)),
@@ -239,16 +245,30 @@ export function runProcess(binary, args, options = {}) {
       }
     }
 
-    let timedOut = false
-    let deadline = Date.now() + timeoutMs
+    let stopKind = null
+    let deadline = Number.isFinite(options.deadlineAt) ? options.deadlineAt : Date.now() + timeoutMs
     const extendPath = options.extendPath || null
     const tick = setInterval(() => {
-      if (timedOut) return
+      if (stopKind) return
       const until = readExtendUntil(extendPath)
       if (until && until > deadline) deadline = until
-      if (Date.now() < deadline) return
-      timedOut = true
-      killProcessTree(child.pid)
+      if (Date.now() >= deadline) {
+        stopKind = "timeout"
+        killProcessTree(child.pid)
+        return
+      }
+      if (typeof options.onTick === "function") {
+        let action = null
+        try {
+          action = options.onTick()
+        } catch {
+          action = null
+        }
+        if (action === "kill") {
+          stopKind = "kill"
+          killProcessTree(child.pid)
+        }
+      }
     }, 250)
 
     if (input != null && child.stdin) {
@@ -268,7 +288,7 @@ export function runProcess(binary, args, options = {}) {
     child.on("close", (code) => {
       clearInterval(tick)
       resolve({
-        exitCode: timedOut ? 124 : code ?? 1,
+        exitCode: stopKind === "timeout" ? 124 : code ?? 1,
         stdout,
         stderr,
         pid: child.pid ?? null,

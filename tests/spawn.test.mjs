@@ -56,6 +56,29 @@ test("planSpawn unwraps cursor .cmd to powershell -File .ps1", () => {
   }
 })
 
+test("planSpawn with stdin prefers the npm js over a sibling ps1", () => {
+  if (process.platform !== "win32") return
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cli-delegate-stdin-"))
+  try {
+    const js = path.join(dir, "node_modules", "fake.js")
+    fs.mkdirSync(path.dirname(js), { recursive: true })
+    fs.writeFileSync(js, "console.log(1)\n")
+    const cmd = path.join(dir, "agent.cmd")
+    fs.writeFileSync(cmd, `@ECHO off\r\n"node" "%dp0%\\node_modules\\fake.js" %*\r\n`)
+    fs.writeFileSync(path.join(dir, "agent.ps1"), "Write-Output 1\n")
+    const planned = planSpawn(cmd, ["stdio"], process.env, { stdin: true })
+    assert.equal(planned.command, process.execPath)
+    assert.equal(planned.args[0], js)
+    assert.equal(planned.args.at(-1), "stdio")
+    assert.equal(planned.shell, false)
+    const fallback = planSpawn(cmd, ["-p", "hello"], process.env)
+    assert.equal(fallback.args.includes("-File"), true)
+    assert.equal(fallback.args.includes(path.join(dir, "agent.ps1")), true)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test("powershellExe prefers pwsh on PATH", () => {
   if (process.platform !== "win32") return
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cli-delegate-pwsh-"))

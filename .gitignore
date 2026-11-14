@@ -1,4 +1,8 @@
 node_modules/
+# npm-style shims for the live-send fakes. The .cmd text has to point at
+# node_modules\*.js or planSpawn will not unwrap stdin to node.
+!tests/fixtures/shims/node_modules/
+!tests/fixtures/shims/node_modules/**
 .DS_Store
 *.log
 .tmp/

@@ -53,6 +53,8 @@ export function parseArgv(argv) {
     else if (token === "--id") options.resumeId = next()
     else if (token === "--file") options.file = next()
     else if (token === "--prompt-file") options.promptFile = next()
+    else if (token === "--prompt") options.explicitPrompt = next()
+    else if (token === "--mode") options.mode = next()
     else if (token === "--schema") options.schema = next()
     else if (token === "--worktree-name") {
       options.worktreeName = next()
@@ -105,6 +107,10 @@ export function loadPrompt(options) {
       "--file is for extract. Pass the task brief with --prompt-file."
     )
   }
+  if (options.explicitPrompt && (options.promptFile || options.prompt)) {
+    throw new ArgError("Pass either --prompt-file or --prompt, not both.")
+  }
+  if (options.explicitPrompt) return options.explicitPrompt
   if (options.promptFile) {
     if (options.prompt) {
       throw new ArgError("Pass either --prompt-file or a positional prompt, not both.")
