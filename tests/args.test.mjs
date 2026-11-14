@@ -36,6 +36,17 @@ test("unknown flag throws", () => {
   assert.throws(() => parseArgv(["run", "--nope"]), ArgError)
 })
 
+test("recent-session flags accept aliases and reject conflicting selection", () => {
+  assert.equal(parseArgv(["resume", "--last"]).continueLast, true)
+  assert.equal(parseArgv(["list", "--limit", "5"]).limit, 5)
+  for (const value of ["0", "-1", "NaN", "Infinity", "1.5"]) {
+    assert.throws(() => parseArgv(["list", "--limit", value]), /positive integer/)
+  }
+  for (const flags of [["--last", "--fresh"], ["--last", "--resume", "id"], ["--fresh", "--id", "id"]]) {
+    assert.throws(() => parseArgv(["resume", ...flags]), /only one/)
+  }
+})
+
 test("-h as the command is help", () => {
   const parsed = parseArgv(["-h"])
   assert.equal(parsed.help, true)
@@ -59,6 +70,34 @@ test("loadPrompt reads the file and rejects mixing with positional", () => {
 test("--file on run is extract-only", () => {
   const parsed = parseArgv(["run", "--cli", "grok", "--file", "D:/tmp/session.jsonl"])
   assert.throws(() => loadPrompt(parsed), /--file is for extract/)
+})
+
+test("config set keeps the path in positional", () => {
+  const parsed = parseArgv([
+    "config",
+    "set",
+    "claude.settings.cpa",
+    "C:/Users/me/.claude/settings_CPA.json",
+  ])
+  assert.equal(parsed.command, "config")
+  assert.deepEqual(parsed.positional, [
+    "set",
+    "claude.settings.cpa",
+    "C:/Users/me/.claude/settings_CPA.json",
+  ])
+})
+
+test("--settings alias stays a name; a path still converts", () => {
+  const named = parseArgv(["run", "--cli", "claude", "--settings", "cpa"])
+  assert.equal(named.settings, "cpa")
+  const file = parseArgv([
+    "run",
+    "--cli",
+    "claude",
+    "--settings",
+    "C:/tmp/settings.json",
+  ])
+  assert.match(file.settings.replace(/\\/g, "/"), /settings\.json$/)
 })
 
 test("extend is a command and --id selects the job", () => {

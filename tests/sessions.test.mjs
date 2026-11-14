@@ -21,10 +21,11 @@ function writeRollout(root, day, id, cwd, stamp) {
     },
   })
   fs.writeFileSync(file, `${line}\n${"x".repeat(20000)}\n`)
+  fs.utimesSync(file, new Date(stamp), new Date(stamp))
   return file
 }
 
-test("Codex sessions walk newest day first and stop at limit", () => {
+test("Codex sessions filter workspace and limit results by last activity", () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "cli-delegate-codex-sessions-"))
   const cwdA = path.join(home, "proj-a")
   const cwdB = path.join(home, "proj-b")
@@ -45,5 +46,22 @@ test("Codex sessions walk newest day first and stop at limit", () => {
     assert.equal(rows[0].path, newestA)
   } finally {
     fs.rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("Codex recent list includes an old session resumed today and excludes missing cwd", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cli-delegate-recent-"))
+  try {
+    const cwd = path.join(root, "project")
+    const old = writeRollout(root, "2026/01/01", "old-resumed", cwd, "2026-01-01T00:00:00.000Z")
+    writeRollout(root, "2026/10/01", "new-created", cwd, "2026-10-01T00:00:00.000Z")
+    writeRollout(root, "2026/10/13", "unknown-workspace", undefined, "2026-10-13T00:00:00.000Z")
+    const activity = new Date("2026-10-12T00:00:00.000Z")
+    fs.utimesSync(old, activity, activity)
+    const rows = listNativeSessions("codex", cwd, { limit: 1 }, { ...process.env, CODEX_HOME: root })
+    assert.equal(rows[0].id, "old-resumed")
+    assert.equal(rows[0].updatedAt, activity.toISOString())
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
   }
 })

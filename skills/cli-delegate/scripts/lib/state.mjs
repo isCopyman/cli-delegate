@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { listNativeSessions } from "./sessions.mjs"
 
 const MAX_JOBS = 80
 
@@ -113,7 +114,13 @@ export class ResumeAmbiguousError extends Error {
 
 function candidateFromJob(job) {
   return {
+    id: job.sessionId,
     sessionId: job.sessionId,
+    cli: job.cli,
+    cwd: job.cwd || job.worktreePath || job.sourceCwd || null,
+    title: job.promptPreview || null,
+    path: null,
+    source: "delegate",
     jobId: job.id,
     updatedAt: job.updatedAt || job.createdAt || null,
     promptPreview: job.promptPreview || null,
@@ -123,7 +130,7 @@ function candidateFromJob(job) {
   }
 }
 
-export function listResumeCandidates(cli, cwd, env = process.env) {
+export function listResumeCandidates(cli, cwd, env = process.env, { limit = Infinity } = {}) {
   const jobs = listJobs({ cli, cwd, limit: MAX_JOBS }, env)
   const bySession = new Map()
   for (const job of jobs) {
@@ -135,24 +142,53 @@ export function listResumeCandidates(cli, cwd, env = process.env) {
     const entry = loadState(env).workspaces[cwdKey(cwd)]?.[cli]
     bySession.set(last, {
       id: entry?.lastJobId || null,
+      cli,
+      cwd: entry?.lastWorktreePath || cwd,
       sessionId: last,
       updatedAt: entry?.updatedAt || null,
       worktreePath: entry?.lastWorktreePath || null,
       worktreeName: entry?.lastWorktreeName || null,
     })
   }
-  return [...bySession.values()].map(candidateFromJob)
+  const candidates = new Map([...bySession.values()].map((job) => [job.sessionId, candidateFromJob(job)]))
+  const scopes = new Map([[cwdKey(cwd), cwd]])
+  for (const job of bySession.values()) {
+    if (job.worktreePath) scopes.set(cwdKey(job.worktreePath), job.worktreePath)
+  }
+  for (const scope of scopes.values()) {
+    for (const row of listNativeSessions(cli, scope, { limit }, env)) {
+      const recorded = candidates.get(row.id)
+      const updatedAt = [recorded?.updatedAt, row.updatedAt].filter(Boolean).sort().at(-1) || null
+      candidates.set(row.id, {
+        ...recorded,
+        ...row,
+        sessionId: row.id,
+        cli,
+        cwd: scope,
+        title: row.title || recorded?.title || null,
+        updatedAt,
+        source: recorded ? "delegate+native" : "native",
+        worktreePath: recorded?.worktreePath || (cwdKey(scope) !== cwdKey(cwd) ? scope : null),
+      })
+    }
+  }
+  return [...candidates.values()]
+    .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
+    .slice(0, limit)
 }
 
 /**
  * Pick which child session to continue.
- * `resume` with no id: 0 recorded → vendor --continue; 1 → that id; 2+ → throw.
+ * `resume` with no id: 0 discovered → error; 1 → that id; 2+ → throw.
  * `--resume-last` is the explicit "use newest" override.
  */
 export function resolveResumeTarget(options, env = process.env) {
   const cli = options.cli
   const cwd = options.cwd
-  const candidates = listResumeCandidates(cli, cwd, env)
+  // A new run needs no transcript scan.
+  const wantsResume = !options.fresh && (options.resumeId || options.continueLast || options.command === "resume")
+  const candidates = wantsResume ? listResumeCandidates(cli, cwd, env) : []
+  const targetJob = (id) => findJobBySession(cli, id, env) || candidates.find((item) => item.sessionId === id) || null
   if (options.fresh) {
     return { resumeId: null, continueLast: false, job: null, candidates }
   }
@@ -160,16 +196,17 @@ export function resolveResumeTarget(options, env = process.env) {
     return {
       resumeId: options.resumeId,
       continueLast: false,
-      job: findJobBySession(cli, options.resumeId, env),
+      job: targetJob(options.resumeId),
       candidates,
     }
   }
   if (options.continueLast) {
-    const last = lastSession(cli, cwd, env) || candidates[0]?.sessionId || null
+    const last = candidates[0]?.sessionId || null
+    if (!last) throw new Error("No sessions found for this cwd+cli. Use list to inspect another workspace, or run to start a new session.")
     return {
       resumeId: last,
       continueLast: !last,
-      job: last ? findJobBySession(cli, last, env) : null,
+      job: targetJob(last),
       candidates,
     }
   }
@@ -177,14 +214,14 @@ export function resolveResumeTarget(options, env = process.env) {
     return { resumeId: null, continueLast: false, job: null, candidates }
   }
   if (candidates.length === 0) {
-    return { resumeId: null, continueLast: true, job: null, candidates }
+    throw new Error("No sessions found for this cwd+cli. Use list to inspect another workspace, or run to start a new session.")
   }
   if (candidates.length === 1) {
     const sessionId = candidates[0].sessionId
     return {
       resumeId: sessionId,
       continueLast: false,
-      job: findJobBySession(cli, sessionId, env),
+      job: targetJob(sessionId),
       candidates,
     }
   }

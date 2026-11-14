@@ -106,19 +106,16 @@ test("codex exec resume --last", () => {
   }
 })
 
-test("codex write uses danger-full-access, read-only stays sandboxed", () => {
+test("codex write bypasses sandbox, read-only stays sandboxed", () => {
   const writeInv = buildInvocation("codex", {
     prompt: "commit the fix",
     cwd: process.cwd(),
     write: true,
   })
   try {
-    assert.equal(
-      writeInv.args[writeInv.args.indexOf("--sandbox") + 1],
-      "danger-full-access"
-    )
-    assert.ok(writeInv.args.includes("approval_policy=never"))
+    assert.ok(writeInv.args.includes("--dangerously-bypass-approvals-and-sandbox"))
     assert.equal(writeInv.args.includes("workspace-write"), false)
+    assert.equal(writeInv.args.includes("danger-full-access"), false)
   } finally {
     tmpCleanup(writeInv.lastMessageFile)
   }
@@ -130,8 +127,7 @@ test("codex write uses danger-full-access, read-only stays sandboxed", () => {
   })
   try {
     assert.equal(readInv.args[readInv.args.indexOf("--sandbox") + 1], "read-only")
-    assert.equal(readInv.args.includes("approval_policy=never"), false)
-    assert.equal(readInv.args.includes("danger-full-access"), false)
+    assert.equal(readInv.args.includes("--dangerously-bypass-approvals-and-sandbox"), false)
   } finally {
     tmpCleanup(readInv.lastMessageFile)
   }

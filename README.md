@@ -120,13 +120,23 @@ Two timeouts: **runner** `--timeout` (default 50 min, `extend --id <jobId>` can 
 
 One-shot isolation: `--worktree`. Review of the current tree: `--read-only`, no `--worktree`.
 
-### Resume
+### List recent sessions and resume
+
+```powershell
+node .\skills\cli-delegate\scripts\cli-delegate.mjs list --cwd $PWD --limit 10
+node .\skills\cli-delegate\scripts\cli-delegate.mjs list --cli grok --cwd $PWD --limit 5
+node .\skills\cli-delegate\scripts\cli-delegate.mjs resume --cli grok --cwd $PWD --last --prompt-file .\followup.md
+```
+
+`list` (`sessions` alias) merges native sessions and delegate records for this workspace, deduplicates them, and sorts by last activity. Omit `--cli` to see all four backends. Rows include backend, session ID, time, title when available, transcript path and source. Recorded worktree sessions are included; resuming one automatically reuses its checkout. Listing alone does not run a child.
+
+To select a particular session:
 
 ```powershell
 node .\skills\cli-delegate\scripts\cli-delegate.mjs resume --cli grok --cwd $PWD --resume <sessionId> --worktree-name ui --prompt-file .\followup.md
 ```
 
-Bare `resume`: one recorded session → that id; none → vendor `--continue`; two or more → error with `candidates`. `--resume-last` is the explicit newest.
+Bare `resume`: one discovered session → that id; none → error; two or more → error with `candidates`. `--last` (also `--resume-last`) selects the most recently updated session from the same list. Explicit ID, latest and `--fresh` are mutually exclusive.
 
 ### Optional schema
 
@@ -142,11 +152,22 @@ Bare `resume`: one recorded session → that id; none → vendor `--continue`; t
 | `--worktree-name` | Named lane (implies `--worktree`) |
 | `--read-only` | Plan/review, no edits |
 | `--resume <id>` | Continue that session |
-| `--resume-last` | Newest session even if several exist |
+| `--last` / `--resume-last` | Most recently updated session even if several exist |
+| `--limit <N>` | Maximum rows for `list` / `sessions` (default 20) |
 | `--effort` | `low\|medium\|high\|xhigh\|max` mapped per CLI |
+| `--settings` | Claude overlay: a stored **name** or a JSON path. Omit for Claude's own default |
 | `-- …` | Extra argv forwarded to the child |
 
-State: `%LOCALAPPDATA%\cli-delegate` on Windows, `~/.local/share/cli-delegate` elsewhere (`CLI_DELEGATE_HOME`).
+State: `%LOCALAPPDATA%\cli-delegate` on Windows, `~/.local/share/cli-delegate` elsewhere (`CLI_DELEGATE_HOME`). User config is `config.json` in that folder. Template: `skills/cli-delegate/config.example.json`.
+
+```powershell
+node .\skills\cli-delegate\scripts\cli-delegate.mjs config
+node .\skills\cli-delegate\scripts\cli-delegate.mjs config set claude.settings.cpa $env:USERPROFILE\.claude\settings_CPA.json
+node .\skills\cli-delegate\scripts\cli-delegate.mjs config set claude.settings.official $env:USERPROFILE\.claude\settings.json
+node .\skills\cli-delegate\scripts\cli-delegate.mjs run --cli claude --settings cpa --prompt-file .\brief.md
+```
+
+`config.json` stores **named links** to Claude `--settings` files so you look them up here instead of under `~/.claude`. `run --settings cpa` uses that link. Omit `--settings` and Claude keeps its own default layers. `config` reports whether each stored file still exists; a missing path is still rememberable, but `run --settings` will refuse it.
 
 When the lane is merged and you will not resume that `sessionId`, the host runs `git worktree remove` on `worktreePath`, then `git worktree prune`.
 

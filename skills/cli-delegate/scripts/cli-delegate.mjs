@@ -6,6 +6,18 @@ import process from "node:process"
 
 import { ArgError, loadPrompt, parseArgv } from "./lib/args.mjs"
 import {
+  ConfigError,
+  applyUserConfig,
+  configPath,
+  exampleConfigPath,
+  getConfigValue,
+  knownConfigKeys,
+  loadConfig,
+  probeClaudeSettings,
+  saveConfig,
+  setConfigValue,
+} from "./lib/config.mjs"
+import {
   CLI_NAMES,
   buildInvocation,
   defaultTimeoutMs,
@@ -31,6 +43,7 @@ import {
   lastSession,
   lastWorktreePath,
   listJobs,
+  listResumeCandidates,
   ResumeAmbiguousError,
   resolveResumeTarget,
   readJobExtend,
@@ -47,9 +60,13 @@ const USAGE = `Usage:
   node cli-delegate.mjs show <jobId>
   node cli-delegate.mjs extend [--id <jobId>] [--timeout <ms>]
   node cli-delegate.mjs extract --file <jsonl> [--max-chars N]
-  node cli-delegate.mjs sessions --cli <name> [--cwd <dir>]
+  node cli-delegate.mjs list [--cli <name>] [--cwd <dir>] [--limit N]
+  node cli-delegate.mjs sessions [--cli <name>] [--cwd <dir>] [--limit N]
   node cli-delegate.mjs which --cli <name>
   node cli-delegate.mjs models [--cli <name>]
+  node cli-delegate.mjs config
+  node cli-delegate.mjs config get <key>
+  node cli-delegate.mjs config set <key> <value>
 
 Options for run/resume:
   --cwd <dir>            Workspace (default: current directory)
@@ -60,9 +77,10 @@ Options for run/resume:
   --allow-stale          Do not warn when a reused worktree is behind source HEAD
   --model <id>           Optional. Omit to use the child CLI default
   --effort <level>       Optional. Unified effort: low|medium|high|xhigh|max
-  --settings <file>      Claude --settings JSON (third-party endpoint)
+  --settings <name|file> Claude overlay. Name from config.json, or a JSON path.
+                         Omit to leave Claude on its own default settings.
   --read-only            Plan/review mode, no edits
-  --resume-last          Newest session for this cwd+cli (even if several exist)
+  --last, --resume-last  Most recently updated session for this cwd+cli
   --resume <id>          Continue a specific session id (required when several exist)
   --fresh                Force a new session
   --allow-nested         Allow spawning the same CLI as the current host
@@ -99,6 +117,11 @@ function requireCli(raw) {
 }
 
 function prepareDelegate(options) {
+  try {
+    applyUserConfig(options)
+  } catch (error) {
+    fail(error instanceof ConfigError ? error.message : error.message)
+  }
   const cli = requireCli(options.cli)
   let prompt
   try {
@@ -117,7 +140,7 @@ function prepareDelegate(options) {
 
   if (nestedHostBlocked(cli, options)) {
     fail(
-      `Refusing to nest ${cli} inside the same host. Pass --allow-nested, or pick another --cli. For third-party Claude, pass --settings.`
+      `Refusing to nest ${cli} inside the same host. Pass --allow-nested, or pick another --cli. For a Claude overlay, pass --settings <name|file>.`
     )
   }
 
@@ -125,6 +148,9 @@ function prepareDelegate(options) {
   if (!binary) fail(missingBinaryHint(cli), { cli })
 
   const warnings = []
+  for (const key of options.configApplied ?? []) {
+    warnings.push(`using ${key} from ${options.configPath}`)
+  }
   if (options.schema) {
     try {
       loadSchemaObject(options.schema)
@@ -162,6 +188,11 @@ function prepareDelegate(options) {
   const continuing = Boolean(
     resumeTarget.resumeId || resumeTarget.continueLast
   )
+
+  if (continuing && resumeTarget.job?.worktreePath) {
+    options.worktree = true
+    options.worktreeName ||= resumeTarget.job.worktreeName || undefined
+  }
 
   if (options.worktree) {
     try {
@@ -484,8 +515,12 @@ async function cmdModels(options) {
 }
 
 function cmdSessions(options) {
-  const cli = requireCli(options.cli)
-  const sessions = listNativeSessions(cli, options.cwd, { limit: 20 })
+  const cli = options.cli ? requireCli(options.cli) : null
+  const limit = options.limit ?? 20
+  const sessions = (cli ? [cli] : CLI_NAMES)
+    .flatMap((name) => listResumeCandidates(name, options.cwd, process.env, { limit }))
+    .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
+    .slice(0, limit)
   process.stdout.write(
     `${JSON.stringify({ status: "success", cli, cwd: options.cwd, sessions }, null, 2)}\n`
   )
@@ -498,6 +533,62 @@ function cmdShow(options) {
   if (!job) fail(`Unknown job ${id}`)
   const result = readJobResult(id)
   process.stdout.write(`${JSON.stringify({ status: "success", job, result }, null, 2)}\n`)
+}
+
+function cmdConfig(options) {
+  const [action, key, ...rest] = options.positional
+  try {
+    if (!action || action === "show" || action === "path") {
+      const file = configPath()
+      const exists = fs.existsSync(file)
+      const config = loadConfig()
+      process.stdout.write(
+        `${JSON.stringify(
+          {
+            status: "success",
+            path: file,
+            exists,
+            example: exampleConfigPath(),
+            keys: knownConfigKeys(config),
+            config,
+            probe: { claude: { settings: probeClaudeSettings(config) } },
+          },
+          null,
+          2
+        )}\n`
+      )
+      return
+    }
+    if (action === "get") {
+      const config = loadConfig()
+      if (!key) fail("Pass a key. Known: " + knownConfigKeys(config).join(", "))
+      const value = getConfigValue(config, key)
+      const payload = {
+        status: "success",
+        path: configPath(),
+        key,
+        value,
+      }
+      if (typeof value === "string") payload.exists = fs.existsSync(value)
+      process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`)
+      return
+    }
+    if (action === "set") {
+      const config = loadConfig()
+      if (!key) fail("Pass a key. Known: " + knownConfigKeys(config).join(", "))
+      const raw = rest.join(" ").trim()
+      if (!raw) fail(`Pass a file path for ${key}, or null to remove that name.`)
+      const value = setConfigValue(config, key, raw === "null" ? "" : raw)
+      const file = saveConfig(config)
+      const payload = { status: "success", path: file, key, value }
+      if (typeof value === "string") payload.exists = fs.existsSync(value)
+      process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`)
+      return
+    }
+    fail(`Unknown config action '${action}'. Use show, get, or set.`)
+  } catch (error) {
+    fail(error instanceof ConfigError ? error.message : error.message)
+  }
 }
 
 function cmdExtract(options) {
@@ -530,7 +621,7 @@ if (parsed.command === "run" || parsed.command === "resume") {
   await cmdWhich(parsed)
 } else if (parsed.command === "models") {
   await cmdModels(parsed)
-} else if (parsed.command === "sessions") {
+} else if (parsed.command === "sessions" || parsed.command === "list") {
   cmdSessions(parsed)
 } else if (parsed.command === "show") {
   cmdShow(parsed)
@@ -538,6 +629,8 @@ if (parsed.command === "run" || parsed.command === "resume") {
   cmdExtend(parsed)
 } else if (parsed.command === "extract") {
   cmdExtract(parsed)
+} else if (parsed.command === "config") {
+  cmdConfig(parsed)
 } else {
   fail(`Unknown command '${parsed.command}'`)
 }

@@ -1,0 +1,11 @@
+{
+  "_comment": "Copy to %LOCALAPPDATA%/cli-delegate/config.json (or $CLI_DELEGATE_HOME/config.json). This is a named directory of Claude --settings JSON files so a host can look up the link here instead of hunting under ~/.claude. Omit --settings on run to leave Claude on its own default layers. Inspect with `node .../cli-delegate.mjs config`.",
+  "_keys": {
+    "claude.settings": "Map of name → absolute JSON path.",
+    "claude.settings.cpa": "Example name. config set claude.settings.cpa C:/Users/YOU/.claude/settings_CPA.json then run --settings cpa",
+    "claude.settings.official": "Example name. config set claude.settings.official C:/Users/YOU/.claude/settings.json then run --settings official"
+  },
+  "claude": {
+    "settings": {}
+  }
+}

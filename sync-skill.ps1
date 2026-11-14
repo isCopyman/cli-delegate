@@ -7,6 +7,10 @@ $src = (Resolve-Path (Join-Path $PSScriptRoot "skills\cli-delegate")).Path
 function Sync-SkillDir([string]$dest) {
   New-Item -ItemType Directory -Force -Path $dest | Out-Null
   Copy-Item -Force (Join-Path $src "SKILL.md") (Join-Path $dest "SKILL.md")
+  $example = Join-Path $src "config.example.json"
+  if (Test-Path $example) {
+    Copy-Item -Force $example (Join-Path $dest "config.example.json")
+  }
   $scriptsDest = Join-Path $dest "scripts"
   if (Test-Path $scriptsDest) {
     Remove-Item -LiteralPath $scriptsDest -Recurse -Force

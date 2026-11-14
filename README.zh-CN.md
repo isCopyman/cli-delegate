@@ -128,13 +128,23 @@ node .\skills\cli-delegate\scripts\cli-delegate.mjs run --cli grok --cwd $PWD --
 
 一次性隔离、不打算 resume：用 `--worktree`（每次新文件夹）。只读看当前树：`--read-only`，不要 `--worktree`。
 
-### 续跑
+### 查看最近会话与续跑
+
+```powershell
+node .\skills\cli-delegate\scripts\cli-delegate.mjs list --cwd $PWD --limit 10
+node .\skills\cli-delegate\scripts\cli-delegate.mjs list --cli grok --cwd $PWD --limit 5
+node .\skills\cli-delegate\scripts\cli-delegate.mjs resume --cli grok --cwd $PWD --last --prompt-file .\followup.md
+```
+
+`list`（别名 `sessions`）合并当前目录的原生会话和委派记录，去重后按最近活动时间排序。省略 `--cli` 可查看四家 CLI；结果包含 CLI、会话 ID、时间、可用的标题、记录路径及来源。已记录的工作树会话也会列出，续跑会自动复用对应工作目录。查看列表不会启动子进程。
+
+可以直接对宿主说「用 cli-delegate 列出这个项目最近的会话」「继续最近的 Grok 会话」或「继续列表中这个 ID 的会话」。指定会话的命令：
 
 ```powershell
 node .\skills\cli-delegate\scripts\cli-delegate.mjs resume --cli grok --cwd $PWD --resume <sessionId> --worktree-name ui --prompt-file .\followup.md
 ```
 
-只有一条记录时，裸 `resume` 会用那条。两条及以上会报错并列出 `candidates`。明确要最新一条才 `--resume-last`。
+只发现一条会话时，裸 `resume` 会用那条；没有会话则报错；两条及以上会报错并列出 `candidates`。明确要最近一条时使用 `--last`（兼容 `--resume-last`），与 `list` 使用同一候选集和排序。指定 ID、最近一条和 `--fresh` 不能混用。
 
 ### 结构化返回（可选）
 
@@ -150,11 +160,22 @@ node .\skills\cli-delegate\scripts\cli-delegate.mjs resume --cli grok --cwd $PWD
 | `--worktree-name` | 具名车道（隐含 `--worktree`） |
 | `--read-only` | 只读 |
 | `--resume <id>` | 续指定会话 |
-| `--resume-last` | 续最新一条 |
+| `--last` / `--resume-last` | 续最近更新的一条 |
+| `--limit <N>` | `list` / `sessions` 最多返回多少条，默认 20 |
 | `--effort` | `low\|medium\|high\|xhigh\|max`，按 CLI 映射 |
+| `--settings` | Claude overlay：config 里的**名字**或 JSON 路径。省略则跟 Claude 自己的默认层 |
 | `-- …` | 后面整段转给子 CLI |
 
-状态目录：Windows `%LOCALAPPDATA%\cli-delegate`，其它 `~/.local/share/cli-delegate`（`CLI_DELEGATE_HOME` 可改）。
+状态目录：Windows `%LOCALAPPDATA%\cli-delegate`，其它 `~/.local/share/cli-delegate`（`CLI_DELEGATE_HOME` 可改）。用户配置是同一目录下的 `config.json`。模板：`skills/cli-delegate/config.example.json`。
+
+```powershell
+node .\skills\cli-delegate\scripts\cli-delegate.mjs config
+node .\skills\cli-delegate\scripts\cli-delegate.mjs config set claude.settings.cpa $env:USERPROFILE\.claude\settings_CPA.json
+node .\skills\cli-delegate\scripts\cli-delegate.mjs config set claude.settings.official $env:USERPROFILE\.claude\settings.json
+node .\skills\cli-delegate\scripts\cli-delegate.mjs run --cli claude --settings cpa --prompt-file .\brief.md
+```
+
+`config.json` 存的是 Claude `--settings` 文件的**命名链接**，下次在这里查路径，不必再翻 `~/.claude`。`run --settings cpa` 用那条链接。不传 `--settings`，Claude 仍走它自己的默认层。`config` 会报告每个文件是否还在；路径不存在也可以先记着，但 `run --settings` 会拒绝。
 
 合并且确定这条 session 不再 resume 之后，主 agent 用 git 收 worktree：`git worktree remove <worktreePath>`，再 `git worktree prune`。不要在还要续跑时删目录。
 

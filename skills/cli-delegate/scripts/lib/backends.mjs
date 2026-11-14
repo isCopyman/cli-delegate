@@ -207,12 +207,10 @@ export function buildInvocation(cli, options) {
   if (cli === "codex") {
     const args = ["exec", "--skip-git-repo-check", "-C", cwd, "--json"]
     if (write) {
-      // workspace-write force-mounts `.git` read-only (and follows gitfile
-      // pointers). Linked worktrees then cannot write objects/refs, and
-      // `codex exec` has no TTY to escalate. Same auto-approve contract as
-      // Grok/Claude: full filesystem, no permission prompts.
-      args.push("--sandbox", "danger-full-access")
-      args.push("-c", "approval_policy=never")
+      // workspace-write (and even extra writable_roots) still force-mounts
+      // `.git` read-only. Grok/Claude/Cursor write runs skip the permission
+      // gate and do not use a Codex-style OS sandbox, so match that here.
+      args.push("--dangerously-bypass-approvals-and-sandbox")
     } else args.push("--sandbox", "read-only")
     if (model) args.push("--model", model)
     if (effort) args.push("-c", `model_reasoning_effort="${effort}"`)

@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import process from "node:process"
 
+import { looksLikeSettingsPath } from "./config.mjs"
 import { win32FromHostPath } from "./paths.mjs"
 import { DEFAULT_TIMEOUT_MS } from "./spawn.mjs"
 
@@ -59,7 +60,8 @@ export function parseArgv(argv) {
     }
     else if (token === "--max-chars") options.maxChars = Number(next())
     else if (token === "--timeout") options.timeoutMs = Number(next())
-    else if (token === "--resume-last") options.continueLast = true
+    else if (token === "--limit") options.limit = Number(next())
+    else if (token === "--resume-last" || token === "--last") options.continueLast = true
     else if (token === "--fresh") options.fresh = true
     else if (token === "--read-only") options.readOnly = true
     else if (token === "--allow-nested") options.allowNested = true
@@ -76,8 +78,16 @@ export function parseArgv(argv) {
     }
   }
   options.prompt = options.positional.join(" ").trim()
+  if (options.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 1)) {
+    throw new ArgError("--limit must be a positive integer.")
+  }
+  if ([Boolean(options.resumeId), Boolean(options.continueLast), Boolean(options.fresh)].filter(Boolean).length > 1) {
+    throw new ArgError("Use only one of --resume/--id, --last/--resume-last, or --fresh.")
+  }
   options.cwd = path.resolve(win32FromHostPath(options.cwd || process.cwd()))
-  if (options.settings) options.settings = win32FromHostPath(options.settings)
+  if (options.settings && looksLikeSettingsPath(options.settings)) {
+    options.settings = win32FromHostPath(options.settings)
+  }
   if (options.file) options.file = win32FromHostPath(options.file)
   if (options.promptFile) options.promptFile = win32FromHostPath(options.promptFile)
   if (options.schema) options.schema = win32FromHostPath(options.schema)

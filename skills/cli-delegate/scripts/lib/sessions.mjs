@@ -56,7 +56,15 @@ function mtimeIso(file) {
 
 function peekClaudeTitle(jsonlPath) {
   try {
-    const chunk = fs.readFileSync(jsonlPath, { encoding: "utf8", flag: "r" }).slice(0, 8000)
+    const fd = fs.openSync(jsonlPath, "r")
+    let chunk
+    try {
+      const buffer = Buffer.alloc(8000)
+      const count = fs.readSync(fd, buffer, 0, buffer.length, 0)
+      chunk = buffer.toString("utf8", 0, count)
+    } finally {
+      fs.closeSync(fd)
+    }
     for (const line of chunk.split(/\r?\n/)) {
       if (!line.trim()) continue
       let obj
@@ -104,8 +112,8 @@ function listGrok(cwd, limit, env) {
       const id = info.id || entry.name
       const title =
         summary.generated_title || summary.session_summary || summary.last_turn_summary || null
-      const updatedAt = summary.updated_at || summary.last_active_at || mtimeIso(dir)
       const transcript = path.join(dir, "updates.jsonl")
+      const updatedAt = summary.updated_at || summary.last_active_at || mtimeIso(transcript) || mtimeIso(dir)
       out.push({
         id,
         title: title || null,
@@ -232,6 +240,7 @@ function listCodex(cwd, limit, env) {
   if (!fs.existsSync(root)) return []
   const cap = Number(limit) > 0 ? Number(limit) : DEFAULT_LIMIT
   const out = []
+  const files = []
   for (const dir of listCodexDayDirs(root)) {
     let entries = []
     try {
@@ -244,32 +253,35 @@ function listCodex(cwd, limit, env) {
       if (entry.isDirectory()) continue
       if (!entry.name.startsWith("rollout-") || !entry.name.endsWith(".jsonl")) continue
       const full = path.join(dir, entry.name)
-      let first = ""
-      try {
-        first = readFirstLine(full)
-      } catch {
-        continue
-      }
-      let obj
-      try {
-        obj = JSON.parse(first)
-      } catch {
-        continue
-      }
-      const payload = obj.payload && typeof obj.payload === "object" ? obj.payload : obj
-      const sessionCwd = payload.cwd
-      if (sessionCwd && !cwdMatches(sessionCwd, cwd)) continue
-      const id =
-        payload.id ||
-        entry.name.replace(/^rollout-.*?-/, "").replace(/\.jsonl$/i, "")
-      out.push({
-        id,
-        title: null,
-        updatedAt: payload.timestamp || obj.timestamp || mtimeIso(full),
-        path: full,
-      })
-      if (out.length >= cap) return out
+      files.push({ full, updatedAt: mtimeIso(full) })
     }
+  }
+  // A session created months ago may have been resumed today.
+  files.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
+  for (const { full, updatedAt } of files) {
+    let first = ""
+    try {
+      first = readFirstLine(full)
+    } catch {
+      continue
+    }
+    let obj
+    try {
+      obj = JSON.parse(first)
+    } catch {
+      continue
+    }
+    const payload = obj.payload && typeof obj.payload === "object" ? obj.payload : obj
+    const sessionCwd = payload.cwd
+    if (!sessionCwd || !cwdMatches(sessionCwd, cwd) || !payload.id) continue
+    const id = payload.id
+    out.push({
+      id,
+      title: null,
+      updatedAt: updatedAt || payload.timestamp || obj.timestamp,
+      path: full,
+    })
+    if (out.length >= cap) return out
   }
   return out
 }
