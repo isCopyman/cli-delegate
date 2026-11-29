@@ -1,3 +1,7 @@
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import process from "node:process"
 import { AGY_DEFAULT_MODEL, CLI_NAMES } from "./backends.mjs"
 
 export const NO_LIST_NOTE =
@@ -63,7 +67,28 @@ export function parseCursorModels(text) {
   return { default: defaultId, models }
 }
 
-export function parseCodexModels(text) {
+/**
+ * The model a bare `codex exec` really runs: the top-level `model = "..."` in
+ * `$CODEX_HOME/config.toml`. The catalog's priority-1 entry is only Codex's
+ * suggestion and loses to this.
+ */
+export function codexConfiguredModel(env = process.env) {
+  const home = env.CODEX_HOME || path.join(os.homedir(), ".codex")
+  let text
+  try {
+    text = fs.readFileSync(path.join(home, "config.toml"), "utf8")
+  } catch {
+    return null
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) break
+    const m = line.match(/^\s*model\s*=\s*"([^"]+)"/)
+    if (m) return m[1]
+  }
+  return null
+}
+
+export function parseCodexModels(text, configured = null) {
   let parsed
   try {
     parsed = JSON.parse(String(text ?? "").trim())
@@ -90,11 +115,12 @@ export function parseCodexModels(text) {
     models.push({
       id,
       label: item.display_name || null,
-      default: Boolean(item.priority === 1),
+      default: configured ? id === configured : Boolean(item.priority === 1),
       efforts,
     })
   }
-  const defaultId = models.find((m) => m.default)?.id || models[0]?.id || null
+  const defaultId =
+    configured || models.find((m) => m.default)?.id || models[0]?.id || null
   return { default: defaultId, models }
 }
 
@@ -119,10 +145,10 @@ export function parseAgyModels(text) {
   return { default: defaultId, models }
 }
 
-export function parseModelList(cli, text) {
+export function parseModelList(cli, text, env = process.env) {
   if (cli === "grok") return parseGrokModels(text)
   if (cli === "cursor") return parseCursorModels(text)
-  if (cli === "codex") return parseCodexModels(text)
+  if (cli === "codex") return parseCodexModels(text, codexConfiguredModel(env))
   if (cli === "agy") return parseAgyModels(text)
   return { default: null, models: [] }
 }

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import { test } from "node:test"
 
 import {
@@ -8,6 +11,7 @@ import {
   parseCodexModels,
   parseCursorModels,
   parseGrokModels,
+  codexConfiguredModel,
   parseModelList,
 } from "../skills/cli-delegate/scripts/lib/models.mjs"
 
@@ -105,4 +109,25 @@ test("parse agy models tab rows and flag the pinned default", () => {
   assert.equal(parseAgyModels("gemini-4-carbon-low\tCarbon (Low)").default, null)
   assert.deepEqual(parseModelList("agy", text), parsed)
   assert.equal(effortHint("agy").values.includes("max"), true)
+})
+
+test("codex default is the model config.toml pins, not the catalog pick", () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cd-codex-"))
+  fs.writeFileSync(
+    path.join(home, "config.toml"),
+    "model = \"gpt-b\"\nmodel_reasoning_effort = \"high\"\n\n[profiles.x]\nmodel = \"gpt-c\"\n"
+  )
+  const env = { CODEX_HOME: home }
+  assert.equal(codexConfiguredModel(env), "gpt-b")
+  const text = JSON.stringify({
+    models: [
+      { slug: "gpt-a", priority: 1 },
+      { slug: "gpt-b", priority: 2 },
+    ],
+  })
+  const parsed = parseModelList("codex", text, env)
+  assert.equal(parsed.default, "gpt-b")
+  assert.deepEqual(parsed.models.map((m) => m.default), [false, true])
+  assert.equal(codexConfiguredModel({ CODEX_HOME: path.join(home, "none") }), null)
+  fs.rmSync(home, { recursive: true, force: true })
 })
