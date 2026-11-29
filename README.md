@@ -112,11 +112,11 @@ Save `sessionId` and `jobId`. If this cwd already has more than one grok session
 
 ### Background
 
-Put `run` in the host's background shell when that host can park a tracked task. Codex as host often cannot wake on shell exit — a long foreground exec is fine. The result is not lost either way: stdout JSON plus `status` / `show`. The host still gets one JSON when the runner exits. Claude, Codex, and Grok keep a live stdio session until the job is idle; Cursor and `--schema` stay one-shot (one JSON object, or Codex jsonl parsed after exit). The host never sees the child's stream. For tools/thoughts, `sessions --cli` then Read/Grep slices of the jsonl `path`, or `extract`.
+Put `run` in the host's background shell when that host can park a tracked task. Codex as host often cannot wake on shell exit — a long foreground exec is fine. The result is not lost either way: stdout JSON plus `status` / `show`. The host still gets one JSON when the runner exits. Claude, Codex, Grok, and agy keep a live stdio session until the job is idle; Cursor and `--schema` stay one-shot (one JSON object, or Codex jsonl parsed after exit). The host never sees the child's stream. For tools/thoughts, `sessions --cli` then Read/Grep slices of the jsonl `path`, or `extract`.
 
 Two timeouts: **runner** `--timeout` (default 50 min, `extend --id <jobId>` can add more) vs **host shell** (set once to the ceiling; usually cannot extend). Grok: omit / `timeout: 0`; if a number is required, 10 h (`36000000`). Not 2 h. `extend` cannot save a killed host shell. In-flight `jobId` is on `status` (`running`); the `run` JSON only arrives at exit.
 
-Claude, Codex, and Grok stay on one live process (stream-json, `app-server`, ACP `stdio`) so you can `send` more text before the job goes idle. Cursor and any `--schema` run stay one-shot.
+Claude, Codex, Grok, and agy stay on one live process (Claude and agy stream-json, Codex `app-server`, Grok ACP `stdio`) so you can `send` more text before the job goes idle. Cursor and any `--schema` run stay one-shot.
 
 ```powershell
 node .\skills\cli-delegate\scripts\cli-delegate.mjs send --id <jobId> --mode now --prompt-file .\more.md
@@ -124,7 +124,7 @@ node .\skills\cli-delegate\scripts\cli-delegate.mjs send --id <jobId> --mode nex
 node .\skills\cli-delegate\scripts\cli-delegate.mjs send --id <jobId> --mode interrupt --prompt "stop and do this instead"
 ```
 
-`now` injects into the running turn. `next` waits and starts another turn. `interrupt` stops the turn, then starts one with this text. For Cursor and `--schema`, `now` is queued as `next` and the receipt says `fallback-next`. `send` returns `{status:"accepted", messageId}` immediately. A finished job returns `job_finished`; `resume` it. `status` shows `inboxPending` and recent `deliveries`. The final JSON adds `turns` and `messages`. `result` is still the last reply. `--timeout` / `extend` cover every turn.
+`now` injects into the running turn. `next` waits and starts another turn. `interrupt` stops the turn, then starts one with this text. For Cursor and `--schema`, `now` is queued as `next` and the receipt says `fallback-next`. agy cannot inject either: `now` is `fallback-next`, and that line is written to the open stdin for agy to run as the next turn. agy `interrupt` kills the process and continues with `--conversation` and the id from the `init` event. `send` returns `{status:"accepted", messageId}` immediately. A finished job returns `job_finished`; `resume` it. `status` shows `inboxPending` and recent `deliveries`. The final JSON adds `turns` and `messages`. `result` is still the last reply. `--timeout` / `extend` cover every turn.
 
 `--worktree-name ui` is a persistent parallel checkout. Do not delete it if you will `resume`. A new `run` (not `resume`) fast-forwards a **clean** lane with no unique commits. `resume` never fast-forwards.
 

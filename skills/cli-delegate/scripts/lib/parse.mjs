@@ -221,9 +221,9 @@ export function interpretCodexOutput(stdout, stderr, assignedSessionId, lastMess
 }
 
 /**
- * Antigravity `-p --output-format json`: one envelope per turn, carrying the
- * reply plus the conversation id that `-r` takes. `--output-format
- * stream-json` (only via `--`) lands on the generic ndjson path instead.
+ * Antigravity one-shot `-p --output-format json` (the `--schema` path): one
+ * envelope per turn, carrying the reply plus the conversation id that `-r`
+ * takes. Live runs read `init` / `result` in live-agy.mjs instead.
  */
 export function interpretAgyOutput(stdout, stderr, assignedSessionId) {
   const obj = lastJsonObject(stdout) || lastJsonObject(stderr)

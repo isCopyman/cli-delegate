@@ -21,11 +21,12 @@
 | Claude 2.1.322 | `claude -p --input-format stream-json --output-format stream-json --verbose` + 现有参数 | 往 stdin 写一条 `{"type":"user","message":{...}}`；回合中写入会在下一个工具边界并入当前回合（实测：只有一个 result，最终回复带上了插话要求） | 回合结束（`result` 事件）后再写 user 消息 | 写 `{"type":"control_request","request_id":…,"request":{"subtype":"interrupt"}}`，立即收到 `control_response success`，当前回合以 `result` subtype `error_during_execution` 结束；随后写 user 消息开新回合 |
 | Codex 0.167.1 | `codex app-server`（stdio JSON-RPC）：`initialize` → `initialized` 通知 → `thread/start`（或 `thread/resume`）→ `turn/start` | `turn/steer {threadId, expectedTurnId, input}`，回复 `{turnId}`，随后出现 userMessage item，同一回合最终回复体现插话 | `turn/completed` 后 `turn/start` | `turn/interrupt {threadId, turnId}` → `turn/completed` status `interrupted` → `turn/start` |
 | Grok 1.0.77 | `grok agent [--always-approve] [-m] [--effort] stdio`（ACP）：`initialize` → `session/new`（或 `session/load` 续会话）→ `session/prompt` | `_x.ai/interject {sessionId, text, content, interjectionId}`，回复 `{"status":"queued"}`，安全点并入当前回合（实测通过） | 上一个 `session/prompt` 返回后再发 | `session/cancel` 通知 → 等 `session/prompt` 返回（stopReason cancelled）→ 新 `session/prompt`（已在用） |
+| agy（2026-11-29） | `agy -p= --input-format stream-json --output-format stream-json`。启动即有 `init.conversation_id`。续聊加 `--conversation <id>` | 没有中途注入。写成下一条 user 行，回执 `fallback-next` | 立刻往 stdin 写 `{"event":"user","message":{"role":"user","content":"…"}}`，agy 自己排队，每行一轮，结果取 `result.response` | 没有取消 event。杀进程，用 init 里的 id `--conversation` 拉起新进程再发这条消息 |
 | Cursor | 无常驻协议 | 不支持：退化为 `next` 并在回执里标明 | 子进程结束后 `resume` | 杀进程树后 `resume` |
 
 ## 设计
 
-- **运行器常驻驱动一个子进程**：claude / codex / grok 的 `run` 与 `resume` 改走上表的常驻协议（「live 驱动」），一个子进程内可跑多轮。cursor 保持现有一次性路径。
+- **运行器常驻驱动一个子进程**：claude / codex / grok / agy 的 `run` 与 `resume` 走常驻协议（「live 驱动」），一个子进程内可跑多轮。agy 的 `interrupt` 例外：杀掉进程后用已知会话 ID 再拉起一个。cursor 保持一次性路径。
 - **控制通道 = 任务目录里的收件箱**：`send --id <jobId> --mode now|next|interrupt (--prompt "…" | --prompt-file <abs>)` 原子写入 `<jobDir>/inbox/<seq>-<uuid>.json` 后立即返回 `{status:"accepted", messageId}`；不等投递。运行器按现有 `extend` 的轮询节奏（250ms）读收件箱并投递，投递后把文件移到 `inbox/done/` 并记结果（`steered` / `queued` / `interrupted` / `fallback-next` / `failed` 与原因）。
 - **运行器何时结束**：当前没有回合在跑、且收件箱里没有待投递的消息 → 关闭子进程、输出最终 JSON、退出。所以宿主的后台任务照常在全部做完时收到一次通知。
 - **对已结束任务 `send`**：返回错误 `job_finished`，提示用 `resume`；不偷偷复活。

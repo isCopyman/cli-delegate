@@ -3,6 +3,7 @@ import { spawn } from "node:child_process"
 
 import { buildInvocation, effortForCli, interpretOutput, tmpCleanup } from "./backends.mjs"
 import { commitDelivery, listPending, publicDelivery } from "./inbox.mjs"
+import { attachAgy, agyLiveArgs } from "./live-agy.mjs"
 import { attachClaude, claudeLiveArgs } from "./live-claude.mjs"
 import { attachCodex, codexLiveArgs } from "./live-codex.mjs"
 import { attachGrok, grokLiveArgs } from "./live-grok.mjs"
@@ -12,7 +13,7 @@ import { killProcessTree, planSpawn, readExtendUntil, runProcess } from "./spawn
 /** Same cadence as the extend deadline poll in runProcess. */
 const POLL_MS = 250
 
-const LIVE_CLIS = new Set(["claude", "codex", "grok"])
+const LIVE_CLIS = new Set(["claude", "codex", "grok", "agy"])
 
 export function usesLive(cli, options) {
   return LIVE_CLIS.has(cli) && !options.schema
@@ -53,9 +54,22 @@ function rememberSession(interpreted, invocation, sessionId) {
 /**
  * Deliver one inbox file.
  * Live: now steers the open turn, interrupt stops it, next waits.
+ * Agy has no inject: now and next both write a user line (agy queues it).
+ * now's receipt stays fallback-next. interrupt kills; the runner resumes.
  * One-shot (cursor / --schema): now is fallback-next; interrupt kills the child.
  */
-function deliverMessage(message, { live, turnRunning, steer, interrupt }) {
+function deliverMessage(message, { live, turnRunning, steer, interrupt, enqueue, restartInterrupt }) {
+  if ((message.mode === "now" || message.mode === "next") && enqueue) {
+    try {
+      enqueue(message.prompt, message.messageId)
+      return {
+        delivery: message.mode === "now" ? "fallback-next" : "queued",
+        queue: null,
+      }
+    } catch (error) {
+      return { delivery: "failed", reason: error.message, queue: null }
+    }
+  }
   if (!live && message.mode === "now") {
     return { delivery: "fallback-next", queue: "later" }
   }
@@ -73,7 +87,7 @@ function deliverMessage(message, { live, turnRunning, steer, interrupt }) {
     if (!turnRunning) return { delivery: "queued", queue: "later" }
     if (!live) return { delivery: "interrupted", queue: "urgent", kill: true }
     return interrupt().then(
-      () => ({ delivery: "interrupted", queue: "urgent" }),
+      () => ({ delivery: "interrupted", queue: "urgent", restart: Boolean(restartInterrupt) }),
       (error) => {
         if (error?.code === "NO_TURN") return { delivery: "queued", queue: "later" }
         return { delivery: "failed", reason: error.message, queue: null }
@@ -81,6 +95,26 @@ function deliverMessage(message, { live, turnRunning, steer, interrupt }) {
     )
   }
   return { delivery: "queued", queue: "later" }
+}
+
+function waitForOpen(driver, exited, remainingMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      finish(reject, Object.assign(new Error("timeout"), { timeout: true }))
+    }, Math.max(0, remainingMs))
+    function finish(fn, value) {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      fn(value)
+    }
+    driver.open().then(
+      (id) => finish(resolve, id),
+      (error) => finish(reject, error)
+    )
+    exited.then((code) => finish(reject, new Error(`child exited (${code})`)))
+  })
 }
 
 async function takeInbox(jobId, env, ctx) {
@@ -137,133 +171,174 @@ export async function runLiveJob(spec) {
   } = spec
   const mappedEffort = effortForCli(cli, effort)
   const sessionHint = cli === "claude" && !resumeId && !continueLast ? crypto.randomUUID() : null
-  const args =
-    cli === "claude"
-      ? claudeLiveArgs({
-          resumeId,
-          continueLast,
-          sessionId: sessionHint,
-          settings,
-          write,
-          model,
-          effort: mappedEffort,
-          extraArgs,
-        })
-      : cli === "codex"
-        ? codexLiveArgs({ extraArgs })
-        : grokLiveArgs({ write, model, effort: mappedEffort, extraArgs })
-
   const childEnvVars = childEnv(cli, env)
-  let stderr = ""
-  let child
-  try {
-    child = spawnChild(binary, args, { cwd, env: childEnvVars })
-  } catch (error) {
-    return {
-      status: "error",
-      exitCode: 127,
-      result: "",
-      sessionId: sessionHint,
-      turns: [],
-      messages: [],
-      error: error.message,
-    }
-  }
-  child.stderr?.setEncoding("utf8")
-  child.stderr?.on("data", (chunk) => {
-    if (stderr.length < 8000) stderr += chunk
-  })
-  if (typeof onSpawn === "function") {
-    try {
-      onSpawn(child.pid)
-    } catch {
-      // bookkeeping must not kill the child
-    }
-  }
-
-  const driver =
-    cli === "claude"
-      ? attachClaude(child, { sessionId: resumeId || sessionHint })
-      : cli === "codex"
-        ? attachCodex(child, { write, cwd, model, effort: mappedEffort, resumeId })
-        : attachGrok(child, { write, cwd, resumeId })
-
-  const exited = new Promise((resolve) => {
-    child.on("error", () => resolve(127))
-    child.on("close", (code) => resolve(code ?? 1))
-  })
-
   const turns = []
   const messages = []
   const later = []
   const urgent = []
-  let current = null
-  let currentTrigger = "initial"
+  const inflight = []
+  let stderr = ""
+  let child = null
+  let driver = null
+  let exited = null
   let generation = 0
   let timedOut = false
   let failedOpen = null
+  let replacing = false
+  let knownSession = sessionHint
+  let deadline = deadlineAt
 
   function refreshDeadline() {
     const until = readExtendUntil(extendPath)
     if (until && until > deadline) return until
     return deadline
   }
-  let deadline = deadlineAt
 
-  function arm(text, trigger) {
-    const token = ++generation
-    currentTrigger = trigger
-    const turnPromise = driver.startTurn(text).then(
-      (turn) => {
-        if (token !== generation) return null
-        pushTurn(turns, trigger, timedOut ? "partial" : turn.status, turn.result)
-        return turn
-      },
-      (error) => {
-        if (token !== generation) return null
-        pushTurn(turns, trigger, timedOut ? "partial" : "error", "")
-        failedOpen = failedOpen || error
-        return null
-      }
-    )
-    const tracked = turnPromise.finally(() => {
-      if (current === tracked) current = null
+  function argsFor(nextResumeId) {
+    if (cli === "claude") {
+      return claudeLiveArgs({
+        resumeId: nextResumeId,
+        continueLast: nextResumeId ? false : continueLast,
+        sessionId: sessionHint,
+        settings,
+        write,
+        model,
+        effort: mappedEffort,
+        extraArgs,
+      })
+    }
+    if (cli === "codex") return codexLiveArgs({ extraArgs })
+    if (cli === "agy") {
+      return agyLiveArgs({
+        resumeId: nextResumeId,
+        write,
+        model,
+        effort: mappedEffort,
+        extraArgs,
+      })
+    }
+    return grokLiveArgs({ write, model, effort: mappedEffort, extraArgs })
+  }
+
+  function bindDriver(nextChild, nextResumeId) {
+    if (cli === "claude") return attachClaude(nextChild, { sessionId: nextResumeId || sessionHint })
+    if (cli === "codex") {
+      return attachCodex(nextChild, { write, cwd, model, effort: mappedEffort, resumeId: nextResumeId })
+    }
+    if (cli === "agy") return attachAgy(nextChild)
+    return attachGrok(nextChild, { write, cwd, resumeId: nextResumeId })
+  }
+
+  function watchChild(nextChild) {
+    nextChild.stderr?.setEncoding("utf8")
+    nextChild.stderr?.on("data", (chunk) => {
+      if (stderr.length < 8000) stderr += chunk
     })
-    current = tracked
-    return tracked
+    if (typeof onSpawn === "function") {
+      try {
+        onSpawn(nextChild.pid)
+      } catch {
+        // bookkeeping must not kill the child
+      }
+    }
+    return new Promise((resolve) => {
+      nextChild.on("error", () => resolve(127))
+      nextChild.on("close", (code) => resolve(code ?? 1))
+    })
   }
 
-  try {
-    await driver.open()
-  } catch (error) {
-    failedOpen = error
-  }
-  if (typeof onSession === "function" && driver.sessionId) {
-    try {
-      onSession(driver.sessionId)
-    } catch {
-      // ignore
+  async function boot(nextResumeId) {
+    const nextChild = spawnChild(binary, argsFor(nextResumeId), { cwd, env: childEnvVars })
+    child = nextChild
+    exited = watchChild(child)
+    driver = bindDriver(child, nextResumeId)
+    deadline = refreshDeadline()
+    await waitForOpen(driver, exited, deadline - Date.now())
+    if (driver.sessionId) knownSession = driver.sessionId
+    if (typeof onSession === "function" && driver.sessionId) {
+      try {
+        onSession(driver.sessionId)
+      } catch {
+        // ignore
+      }
     }
   }
 
-  if (!failedOpen) arm(prompt, "initial")
+  function launch(text, trigger) {
+    const token = generation
+    let markDone
+    const done = new Promise((resolve) => {
+      markDone = resolve
+    })
+    const entry = { trigger, done }
+    inflight.push(entry)
+    let turnPromise
+    try {
+      turnPromise = driver.startTurn(text)
+    } catch (error) {
+      inflight.splice(inflight.indexOf(entry), 1)
+      markDone()
+      throw error
+    }
+    turnPromise.then(
+      (turn) => {
+        const index = inflight.indexOf(entry)
+        if (index >= 0) inflight.splice(index, 1)
+        if (token !== generation) return
+        pushTurn(turns, trigger, timedOut ? "partial" : turn.status, turn.result)
+      },
+      (error) => {
+        const index = inflight.indexOf(entry)
+        if (index >= 0) inflight.splice(index, 1)
+        if (token !== generation) return
+        pushTurn(turns, trigger, timedOut ? "partial" : "error", "")
+        failedOpen = failedOpen || error
+      }
+    ).finally(markDone)
+  }
+
+  try {
+    await boot(resumeId)
+  } catch (error) {
+    if (!child) {
+      return {
+        status: "error",
+        exitCode: 127,
+        result: "",
+        sessionId: sessionHint,
+        turns: [],
+        messages: [],
+        error: error.message,
+      }
+    }
+    if (error.timeout) timedOut = true
+    failedOpen = error
+  }
+
+  if (!failedOpen) {
+    try {
+      launch(prompt, "initial")
+    } catch (error) {
+      failedOpen = error
+    }
+  }
 
   while (!failedOpen) {
     deadline = refreshDeadline()
     if (Date.now() >= deadline) {
       timedOut = true
-      if (current) {
-        const trigger = currentTrigger
+      if (inflight.length) {
+        const trigger = inflight[0].trigger
         const before = turns.length
         try {
           await driver.interrupt()
         } catch {
           // already finished, or the protocol has nothing to cancel
         }
-        await Promise.race([current, sleep(2000)])
+        await Promise.race([inflight[0]?.done || Promise.resolve(), sleep(2000)])
         if (turns.length === before) {
           generation += 1
-          current = null
+          inflight.length = 0
           pushTurn(turns, trigger, "partial", "")
         }
       }
@@ -272,29 +347,62 @@ export async function runLiveJob(spec) {
 
     const accepted = await takeInbox(jobId, env, {
       live: true,
-      turnRunning: Boolean(current),
+      turnRunning: inflight.length > 0,
       steer: (text) => driver.steer(text),
-      interrupt: () => driver.interrupt(),
+      interrupt: async () => {
+        await driver.interrupt()
+        if (driver.restartsOnInterrupt) replacing = true
+      },
+      restartInterrupt: Boolean(driver.restartsOnInterrupt),
+      enqueue: driver.queuesInput
+        ? (text, messageId) => {
+            if (replacing) {
+              later.push({ prompt: text, messageId })
+              return
+            }
+            launch(text, messageId)
+          }
+        : null,
     })
     let killed = false
     for (const item of accepted) {
       messages.push(publicDelivery(item.record))
       if (item.outcome.queue === "urgent") urgent.push(item.message)
       else if (item.outcome.queue === "later") later.push(item.message)
+      if (item.outcome.restart) replacing = true
       if (item.outcome.kill) killed = true
     }
     if (killed) break
 
-    if (!current && (urgent.length || later.length)) {
+    if (!inflight.length && (urgent.length || later.length)) {
       const message = urgent.shift() || later.shift()
-      arm(message.prompt, message.messageId)
+      if (replacing) {
+        replacing = false
+        if (driver.sessionId) knownSession = driver.sessionId
+        try {
+          await boot(knownSession)
+        } catch (error) {
+          if (error.timeout) timedOut = true
+          failedOpen = error
+          pushTurn(turns, message.messageId, timedOut ? "partial" : "error", "")
+          break
+        }
+      }
+      try {
+        launch(message.prompt, message.messageId)
+      } catch (error) {
+        failedOpen = error
+        pushTurn(turns, message.messageId, "error", "")
+        break
+      }
       continue
     }
-    if (!current && urgent.length === 0 && later.length === 0 && listPending(jobId, env).length === 0) {
+    if (!inflight.length && urgent.length === 0 && later.length === 0 && listPending(jobId, env).length === 0) {
       break
     }
+    const head = inflight[0]
     const waiters = [sleep(POLL_MS)]
-    if (current) waiters.push(current.then(() => {}, () => {}))
+    if (head) waiters.push(head.done.then(() => {}, () => {}))
     await Promise.race(waiters)
   }
 
@@ -315,7 +423,7 @@ export async function runLiveJob(spec) {
     status,
     exitCode: exitCodeFor(status, closed),
     result,
-    sessionId: driver.sessionId || sessionHint || null,
+    sessionId: driver.sessionId || knownSession || null,
     turns,
     messages,
     error:

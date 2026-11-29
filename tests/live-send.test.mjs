@@ -6,6 +6,7 @@ import path from "node:path"
 import { PassThrough } from "node:stream"
 import { test } from "node:test"
 
+import { attachAgy, agyLiveArgs } from "../skills/cli-delegate/scripts/lib/live-agy.mjs"
 import { attachClaude, claudeLiveArgs } from "../skills/cli-delegate/scripts/lib/live-claude.mjs"
 import { attachCodex, codexLiveArgs, codexPermission } from "../skills/cli-delegate/scripts/lib/live-codex.mjs"
 import { attachGrok, grokLiveArgs } from "../skills/cli-delegate/scripts/lib/live-grok.mjs"
@@ -13,7 +14,8 @@ import { recordJob } from "../skills/cli-delegate/scripts/lib/state.mjs"
 
 const runner = path.resolve("skills/cli-delegate/scripts/cli-delegate.mjs")
 const shims = path.resolve("tests/fixtures/shims")
-const LIVE = ["claude", "codex", "grok"]
+const LIVE = ["claude", "codex", "grok", "agy"]
+const STEER = ["claude", "codex", "grok"]
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -294,6 +296,37 @@ test("live argv maps permissions the same way as one-shot", () => {
   assert.deepEqual(codexLiveArgs({ extraArgs: ["--x"] }), ["app-server", "--x"])
   assert.deepEqual(codexPermission(true), { sandbox: "danger-full-access", approvalPolicy: "never" })
   assert.deepEqual(codexPermission(false), { sandbox: "read-only", approvalPolicy: "never" })
+  assert.deepEqual(agyLiveArgs({ write: true, extraArgs: ["--foo"] }), [
+    "-p=",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--dangerously-skip-permissions",
+    "--model",
+    "gemini-4-neon-high",
+    "--foo",
+  ])
+  assert.equal(agyLiveArgs({ write: true }).includes("-p"), false)
+  assert.deepEqual(
+    agyLiveArgs({ write: false, resumeId: "conv-9", model: "m", effort: "max", extraArgs: ["--x"] }),
+    [
+      "-p=",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--conversation",
+      "conv-9",
+      "--mode",
+      "plan",
+      "--model",
+      "m",
+      "--effort",
+      "max",
+      "--x",
+    ]
+  )
 })
 
 test("steer and interrupt with no turn use NO_TURN", async () => {
@@ -301,6 +334,7 @@ test("steer and interrupt with no turn use NO_TURN", async () => {
     attachClaude(mockChild(), { sessionId: "s" }),
     attachCodex(mockChild(), { write: true, cwd: process.cwd() }),
     attachGrok(mockChild(), { write: true, cwd: process.cwd() }),
+    attachAgy(mockChild()),
   ]
   for (const driver of cases) {
     await assert.rejects(driver.steer("x"), (error) => error.code === "NO_TURN")
@@ -336,7 +370,7 @@ test("status reports a pending inbox message", async () => {
   })
 })
 
-for (const cli of LIVE) {
+for (const cli of STEER) {
   test(`${cli} now steers into the running turn`, { timeout: 25000 }, async () => {
     await withHome(async (home, cwd) => {
       const env = makeEnv(home)
@@ -365,7 +399,9 @@ for (const cli of LIVE) {
       }
     })
   })
+}
 
+for (const cli of LIVE) {
   test(`${cli} next runs as a second turn`, { timeout: 25000 }, async () => {
     await withHome(async (home, cwd) => {
       const env = makeEnv(home)
@@ -387,6 +423,8 @@ for (const cli of LIVE) {
         assert.equal(payload.turns[1].status, "completed")
         assert.equal(payload.messages[0].delivery, "queued")
         assert.equal(payload.messages[0].mode, "next")
+        assert.equal(countLines(env.FAKE_STATE_FILE, "boot live"), 1)
+        if (cli === "agy") assert.match(payload.turns[1].result, /resumed=no/)
         const snap = call(["status", "--cwd", cwd], env)
         const row = snap.json.jobs.find((item) => item.id === payload.jobId)
         assert.equal(row.inboxPending, 0)
@@ -420,6 +458,13 @@ for (const cli of LIVE) {
         assert.equal(payload.messages[0].mode, "interrupt")
         assert.equal(payload.messages[0].delivery, "interrupted")
         assert.equal(payload.result, payload.turns[1].result)
+        if (cli === "agy") {
+          assert.equal(countLines(env.FAKE_STATE_FILE, "boot live"), 2)
+          assert.match(payload.turns[1].result, /resumed=yes/)
+          assert.equal(payload.sessionId, "agy-conv-1")
+        } else {
+          assert.equal(countLines(env.FAKE_STATE_FILE, "boot live"), 1)
+        }
       } finally {
         await stop(proc)
       }
@@ -527,6 +572,14 @@ for (const cli of LIVE) {
           assert.match(payload.result, /approve=yes/)
           assert.match(payload.result, /resumed=no/)
         }
+        if (cli === "agy") {
+          assert.match(payload.result, /model=gemini-4-neon-high/)
+          assert.match(payload.result, /skip=yes/)
+          assert.match(payload.result, /mode=none/)
+          assert.match(payload.result, /resumed=no/)
+          assert.equal(payload.sessionId, "agy-conv-1")
+          assert.equal(countLines(env.FAKE_STATE_FILE, "empty-p"), 1)
+        }
         const sent = call(["send", "--id", payload.jobId, "--mode", "now", "--prompt", "LATE"], env)
         assert.equal(sent.code, 1)
         assert.equal(sent.json.error, "job_finished")
@@ -554,6 +607,10 @@ for (const cli of LIVE) {
         if (cli === "grok") {
           assert.match(payload.result, /perm=reject/)
           assert.match(payload.result, /approve=no/)
+        }
+        if (cli === "agy") {
+          assert.match(payload.result, /mode=plan/)
+          assert.match(payload.result, /skip=no/)
         }
       } finally {
         await stop(proc)
@@ -655,8 +712,8 @@ function oneshotModes(cli, label, extraArgs, { resumesAfterInterrupt = true } = 
         assert.equal(payload.turns[0].status, "interrupted")
         assert.equal(payload.turns.length, 2)
         assert.match(payload.turns[1].result, /GAMMA/)
-        // A killed agy turn never printed its envelope, so the conversation
-        // id is unknown and the follow-up starts a new conversation.
+        // One-shot agy prints conversation_id only when the turn finishes, so a
+        // killed turn has nothing to resume. Live agy does not use this path.
         assert.match(payload.turns[1].result, resumesAfterInterrupt ? /resumed=yes/ : /resumed=no/)
         assert.equal(payload.messages[0].mode, "interrupt")
         assert.equal(payload.messages[0].delivery, "interrupted")
@@ -668,8 +725,12 @@ function oneshotModes(cli, label, extraArgs, { resumesAfterInterrupt = true } = 
 }
 
 oneshotModes("cursor", "cursor", () => ({}))
-oneshotModes("agy", "agy", () => ({}), { resumesAfterInterrupt: false })
-test("agy one-shot: pinned model, plan on read-only, resume by id", { timeout: 25000 }, async () => {
+oneshotModes("agy", "agy --schema", (home) => {
+  const schema = path.join(home, "schema.json")
+  fs.writeFileSync(schema, '{"type":"object","properties":{"ok":{"type":"boolean"}}}\n')
+  return { schema }
+}, { resumesAfterInterrupt: false })
+test("agy live: pinned model, plan on read-only, resume by id", { timeout: 25000 }, async () => {
   await withHome(async (home, cwd) => {
     const env = makeEnv(home)
     let sessionId
@@ -716,6 +777,88 @@ test("agy one-shot: pinned model, plan on read-only, resume by id", { timeout: 2
       await stop(resumeProc)
     }
   })
+})
+
+test("agy now is the next turn on the same process", { timeout: 25000 }, async () => {
+  await withHome(async (home, cwd) => {
+    const env = makeEnv(home)
+    const proc = start(runArgs("agy", cwd, "[[HOLD:1500]] ALPHA"), env)
+    try {
+      await waitHolding(proc, env.FAKE_STATE_FILE)
+      const job = await waitJob(home, proc)
+      const sent = call(["send", "--id", job.id, "--mode", "now", "--prompt", "BETA"], env)
+      assert.equal(sent.code, 0, sent.stderr || sent.stdout)
+      const result = await proc.done
+      assert.equal(result.code, 0, `${result.err}\n${result.out}\n${stateText(env.FAKE_STATE_FILE)}`)
+      const payload = parseOut(result)
+      assertPayload(payload, { cli: "agy", cwd })
+      assert.equal(payload.turns.length, 2)
+      assert.match(payload.turns[0].result, /ALPHA/)
+      assert.equal(payload.turns[0].result.includes("BETA"), false)
+      assert.match(payload.turns[1].result, /BETA/)
+      assert.match(payload.turns[1].result, /resumed=no/)
+      assert.equal(payload.messages[0].mode, "now")
+      assert.equal(payload.messages[0].delivery, "fallback-next")
+      assert.equal(payload.messages[0].messageId, sent.json.messageId)
+      assert.equal(payload.sessionId, "agy-conv-1")
+      assert.equal(countLines(env.FAKE_STATE_FILE, "boot live"), 1)
+    } finally {
+      await stop(proc)
+    }
+  })
+})
+
+test("agy stream sample yields the init id and each result response", async () => {
+  const child = mockChild()
+  let stdin = ""
+  child.stdin.on("data", (chunk) => {
+    stdin += chunk
+  })
+  const driver = attachAgy(child)
+  const lines = fs
+    .readFileSync(path.resolve("tests/fixtures/agy-stream-sample.ndjson"), "utf8")
+    .split(/\n/)
+    .filter((line) => line.trim())
+  const opened = driver.open()
+  child.stdout.write(`${lines[0]}\n`)
+  assert.equal(await opened, "00000000-0000-4000-8000-000000000001")
+  const first = driver.startTurn("only A")
+  const second = driver.startTurn("add B")
+  for (const line of lines.slice(1)) child.stdout.write(`${line}\n`)
+  const turnA = await first
+  const turnB = await second
+  assert.equal(turnA.status, "completed")
+  assert.equal(turnA.result, "A\n")
+  assert.equal(turnB.status, "completed")
+  assert.equal(turnB.result, "AB\n")
+  assert.equal(driver.sessionId, "00000000-0000-4000-8000-000000000001")
+  const written = stdin
+    .trim()
+    .split(/\n/)
+    .map((line) => JSON.parse(line))
+  assert.deepEqual(written, [
+    { event: "user", message: { role: "user", content: "only A" } },
+    { event: "user", message: { role: "user", content: "add B" } },
+  ])
+})
+
+test("agy result status other than SUCCESS is an error", async () => {
+  const child = mockChild()
+  const driver = attachAgy(child)
+  const opened = driver.open()
+  child.stdout.write(`${JSON.stringify({ event: "init", conversation_id: "c-1" })}\n`)
+  assert.equal(await opened, "c-1")
+  const pending = driver.startTurn("x")
+  child.stdout.write(
+    `${JSON.stringify({ event: "step_update", step_update: { text_delta: "nope" } })}\n`
+  )
+  child.stdout.write(
+    `${JSON.stringify({ event: "result", result: { conversation_id: "c-1", status: "ERROR", response: "nope" } })}\n`
+  )
+  const turn = await pending
+  assert.equal(turn.status, "error")
+  assert.equal(turn.result, "nope")
+  assert.equal(driver.sessionId, "c-1")
 })
 
 oneshotModes("claude", "claude --schema", (home) => {
