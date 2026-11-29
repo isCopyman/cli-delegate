@@ -138,7 +138,7 @@ node .\skills\cli-delegate\scripts\cli-delegate.mjs list --cli grok --cwd $PWD -
 node .\skills\cli-delegate\scripts\cli-delegate.mjs resume --cli grok --cwd $PWD --last --prompt-file .\followup.md
 ```
 
-`list` (`sessions` alias) merges native sessions and delegate records for this workspace, deduplicates them, and sorts by last activity. Omit `--cli` to see all four backends. Rows include backend, session ID, time, title when available, transcript path and source. Recorded worktree sessions are included; resuming one automatically reuses its checkout. Listing alone does not run a child.
+`list` (`sessions` alias) merges native sessions and delegate records for this workspace, deduplicates them, and sorts by last activity. Omit `--cli` to see all five backends (agy lists only sessions it started itself plus ones with a `.meta`). Rows include backend, session ID, time, title when available, transcript path and source. Recorded worktree sessions are included; resuming one automatically reuses its checkout. Listing alone does not run a child.
 
 To select a particular session:
 
@@ -194,7 +194,7 @@ Zero runtime dependencies. Tests do not call live models.
 | | cli-delegate | Official Grok CC plugin | Cursor-in-Claude plugins |
 |---|---|---|---|
 | Hosts | Claude / Codex / Grok / Cursor | Claude Code only | Claude Code only |
-| Child | grok, cursor-agent, claude, codex | grok only | cursor-agent only |
+| Child | grok, cursor-agent, claude, codex, agy | grok only | cursor-agent only |
 | Resume | per cwd+cli | `grok -r` + jobs | `cursor-agent --resume` |
 | Background | host background shell; stop that shell | `/grok-build:stop` | `/cursor:cancel` |
 

@@ -23,7 +23,7 @@ English: [README.md](./README.md)
 ## 要求
 
 - Node.js >= 18.18
-- PATH 上至少有一个：`grok`、`cursor-agent`、`claude`、`codex`
+- PATH 上至少有一个：`grok`、`cursor-agent`、`claude`、`codex`、`agy`（Antigravity，也认 `%LOCALAPPDATA%gyingy.exe`）
 
 Windows 上 Cursor 一般是 `%LOCALAPPDATA%\cursor-agent\agent.cmd`。用 `cursor-agent`，不要用 `agent`（和 Grok 的 `agent.exe` 撞名）。
 
@@ -106,7 +106,7 @@ node .\skills\cli-delegate\scripts\cli-delegate.mjs which --cli grok
 node .\skills\cli-delegate\scripts\cli-delegate.mjs models --cli grok
 ```
 
-默认不要传 `--model`，跟子 CLI 自己的默认走。`models --cli` 只转发厂商已有的列表命令（`grok models`、`cursor-agent models`、`codex debug models` 抽 slug）。Claude 没有列表命令，不要编一份目录。用户要指定模型时自己传 `--model` 或 `--` 后面的厂商参数。
+默认不要传 `--model`，跟子 CLI 自己的默认走（agy 例外：不给时用 `gemini-4-neon-high`，因为它没有固定默认）。`models --cli` 只转发厂商已有的列表命令（`grok models`、`cursor-agent models`、`codex debug models` 抽 slug）。Claude 没有列表命令，不要编一份目录。用户要指定模型时自己传 `--model` 或 `--` 后面的厂商参数。
 
 ### 新开一条（用完可停）
 
