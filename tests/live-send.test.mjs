@@ -39,10 +39,13 @@ function makeEnv(home) {
   }
   env.CLAUDE_CONFIG_DIR = path.join(home, "vendor-claude")
   env.CODEX_HOME = path.join(home, "vendor-codex")
+  // Never let a test read or write the real Antigravity tree.
+  env.GEMINI_HOME = path.join(home, "vendor-gemini")
   env.CLAUDE_BINARY = bin("fake-claude")
   env.CODEX_BINARY = bin("fake-codex")
   env.GROK_BINARY = bin("fake-grok")
   env.CURSOR_AGENT_BIN = bin("fake-cursor")
+  env.AGY_BINARY = bin("fake-agy")
   env.FAKE_STATE_FILE = path.join(home, "fake-state.txt")
   return env
 }
@@ -587,7 +590,7 @@ for (const cli of LIVE) {
   })
 }
 
-function oneshotModes(cli, label, extraArgs) {
+function oneshotModes(cli, label, extraArgs, { resumesAfterInterrupt = true } = {}) {
   test(`${label} now falls back to next`, { timeout: 25000 }, async () => {
     await withHome(async (home, cwd) => {
       const env = makeEnv(home)
@@ -610,6 +613,7 @@ function oneshotModes(cli, label, extraArgs) {
         assert.equal(payload.messages[0].delivery, "fallback-next")
         assert.equal(payload.messages[0].messageId, sent.json.messageId)
         if (cli === "cursor") assert.equal(payload.sessionId, "cur-1")
+        if (cli === "agy") assert.equal(payload.sessionId, "agy-conv-1")
       } finally {
         await stop(proc)
       }
@@ -651,7 +655,9 @@ function oneshotModes(cli, label, extraArgs) {
         assert.equal(payload.turns[0].status, "interrupted")
         assert.equal(payload.turns.length, 2)
         assert.match(payload.turns[1].result, /GAMMA/)
-        assert.match(payload.turns[1].result, /resumed=yes/)
+        // A killed agy turn never printed its envelope, so the conversation
+        // id is unknown and the follow-up starts a new conversation.
+        assert.match(payload.turns[1].result, resumesAfterInterrupt ? /resumed=yes/ : /resumed=no/)
         assert.equal(payload.messages[0].mode, "interrupt")
         assert.equal(payload.messages[0].delivery, "interrupted")
       } finally {
@@ -662,6 +668,56 @@ function oneshotModes(cli, label, extraArgs) {
 }
 
 oneshotModes("cursor", "cursor", () => ({}))
+oneshotModes("agy", "agy", () => ({}), { resumesAfterInterrupt: false })
+test("agy one-shot: pinned model, plan on read-only, resume by id", { timeout: 25000 }, async () => {
+  await withHome(async (home, cwd) => {
+    const env = makeEnv(home)
+    let sessionId
+    const writeProc = start(runArgs("agy", cwd, "PING"), env)
+    try {
+      const result = await writeProc.done
+      assert.equal(result.code, 0, `${result.err}\n${result.out}`)
+      const payload = parseOut(result)
+      assertPayload(payload, { cli: "agy", cwd })
+      assert.match(payload.result, /PING/)
+      assert.match(payload.result, /model=gemini-4-neon-high/)
+      assert.match(payload.result, /skip=yes/)
+      assert.match(payload.result, /mode=none/)
+      assert.match(payload.result, /resumed=no/)
+      sessionId = payload.sessionId
+    } finally {
+      await stop(writeProc)
+    }
+
+    const readProc = start(runArgs("agy", cwd, "PING", { readOnly: true }), env)
+    try {
+      const result = await readProc.done
+      assert.equal(result.code, 0, `${result.err}\n${result.out}`)
+      const payload = parseOut(result)
+      assert.match(payload.result, /mode=plan/)
+      assert.match(payload.result, /skip=no/)
+    } finally {
+      await stop(readProc)
+    }
+
+    const resumeProc = start(
+      runArgs("agy", cwd, "PONG", { command: "resume", resume: sessionId }),
+      env
+    )
+    try {
+      const result = await resumeProc.done
+      assert.equal(result.code, 0, `${result.err}\n${result.out}`)
+      const payload = parseOut(result)
+      assertPayload(payload, { cli: "agy", cwd, continued: true })
+      assert.equal(payload.sessionId, sessionId)
+      assert.match(payload.result, /PONG/)
+      assert.match(payload.result, /resumed=yes/)
+    } finally {
+      await stop(resumeProc)
+    }
+  })
+})
+
 oneshotModes("claude", "claude --schema", (home) => {
   const schema = path.join(home, "schema.json")
   fs.writeFileSync(schema, '{"type":"object","properties":{"ok":{"type":"boolean"}}}\n')

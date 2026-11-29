@@ -9,7 +9,14 @@ import { interpretCliOutput } from "./parse.mjs"
 import { schemaArgs } from "./schema.mjs"
 import { DEFAULT_TIMEOUT_MS, runProcess, which, writeTempPrompt } from "./spawn.mjs"
 
-export const CLI_NAMES = ["grok", "cursor", "claude", "codex"]
+export const CLI_NAMES = ["grok", "cursor", "claude", "codex", "agy"]
+
+/**
+ * `agy models` marks no default and print mode documents none, so a run with
+ * no `--model` would depend on whatever the local install last selected.
+ * Pin Neon instead, so a delegated run is reproducible.
+ */
+export const AGY_DEFAULT_MODEL = "gemini-4-neon-high"
 
 export function normalizeCli(value) {
   const raw = String(value ?? "")
@@ -17,6 +24,7 @@ export function normalizeCli(value) {
     .toLowerCase()
   if (raw === "cursor-agent" || raw === "cursor") return "cursor"
   if (raw === "claude-code" || raw === "claude") return "claude"
+  if (raw === "antigravity" || raw === "antigravity-cli" || raw === "agy") return "agy"
   if (CLI_NAMES.includes(raw)) return raw
   return null
 }
@@ -29,6 +37,12 @@ export function detectHost(env = process.env) {
     return "grok"
   }
   return null
+}
+
+function winAgyCandidates(env = process.env) {
+  const local = env.LOCALAPPDATA
+  if (!local) return []
+  return [path.join(local, "agy", "bin", "agy.exe")]
 }
 
 function winCursorCandidates(env = process.env) {
@@ -50,6 +64,15 @@ export function resolveBinary(cli, env = process.env) {
   }
   if (cli === "codex") {
     return env.CODEX_BINARY || which("codex", env)
+  }
+  if (cli === "agy") {
+    if (env.AGY_BINARY) return env.AGY_BINARY
+    const named = which("agy", env)
+    if (named) return named
+    for (const candidate of winAgyCandidates(env)) {
+      if (fs.existsSync(candidate)) return candidate
+    }
+    return null
   }
   if (cli === "cursor") {
     if (env.CURSOR_AGENT_BIN) return env.CURSOR_AGENT_BIN
@@ -82,6 +105,11 @@ export function effortForCli(cli, raw) {
   }
   if (cli === "codex") {
     if (effort === "max" || effort === "ultracode") return "xhigh"
+    return effort
+  }
+  if (cli === "agy") {
+    // `agy --help`: --effort low|medium|high|xhigh|max.
+    if (effort === "ultracode") return "max"
     return effort
   }
   if (cli === "cursor") return effort
@@ -204,6 +232,35 @@ export function buildInvocation(cli, options) {
     }
   }
 
+  if (cli === "agy") {
+    // Flags first, prompt last: `-p` carries the prompt whether the vendor
+    // parses it as the flag's value or as a trailing positional.
+    // agy has no `--cwd`; the workspace is the spawn cwd.
+    const args = ["--output-format", "json"]
+    if (resumeId) args.push("-r", resumeId)
+    else if (continueLast) args.push("-c")
+    if (write) {
+      // Same shape as Claude: skip the permission gate, no OS sandbox.
+      // `--mode accept-edits` would still stop on non-edit tools.
+      args.push("--dangerously-skip-permissions")
+    } else {
+      args.push("--mode", "plan")
+    }
+    args.push("--model", model || AGY_DEFAULT_MODEL)
+    if (effort) args.push("--effort", effort)
+    args.push(...extra)
+    args.push(...schemaArgs(cli, options.schema))
+    args.push("-p", prompt)
+    return {
+      args,
+      assignedSessionId: null,
+      promptFile: null,
+      lastMessageFile: null,
+      input: null,
+      format: "json",
+    }
+  }
+
   if (cli === "codex") {
     const args = ["exec", "--skip-git-repo-check", "-C", cwd, "--json"]
     if (write) {
@@ -259,6 +316,9 @@ export function missingBinaryHint(cli) {
   if (cli === "grok") return "Install Grok Build and ensure `grok` is on PATH, or set GROK_BINARY."
   if (cli === "claude") return "Install Claude Code so `claude` is on PATH, or set CLAUDE_BINARY."
   if (cli === "codex") return "Install Codex CLI so `codex` is on PATH, or set CODEX_BINARY."
+  if (cli === "agy") {
+    return "Install Antigravity CLI so `agy` is on PATH, or set AGY_BINARY. On Windows it is usually %LOCALAPPDATA%\\agy\\bin\\agy.exe."
+  }
   return `CLI '${cli}' was not found on PATH.`
 }
 

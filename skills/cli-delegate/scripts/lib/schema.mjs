@@ -43,7 +43,7 @@ export function schemaArgs(cli, schemaPath) {
       `--schema JSON is ${compact.length} chars; ${cli} takes the schema on argv (max ${MAX_INLINE_SCHEMA_CHARS}). Shrink it.`
     )
   }
-  if (cli === "grok" || cli === "claude") {
+  if (cli === "grok" || cli === "claude" || cli === "agy") {
     return ["--json-schema", compact]
   }
   throw new ArgError(`Unsupported cli for --schema: ${cli}`)

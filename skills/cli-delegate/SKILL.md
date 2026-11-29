@@ -1,6 +1,6 @@
 ---
 name: cli-delegate
-description: Spawn grok, cursor-agent, claude, or codex as a child CLI; list recent sessions and resume the latest or a selected session. Use when the user wants to delegate to another coding CLI, see recent CLI conversations, continue previous work, or run a second opinion without opening a fresh chat.
+description: Spawn grok, cursor-agent, claude, codex, or agy (Antigravity) as a child CLI; list recent sessions and resume the latest or a selected session. Use when the user wants to delegate to another coding CLI, see recent CLI conversations, continue previous work, or run a second opinion without opening a fresh chat.
 ---
 
 # CLI Delegate
@@ -16,9 +16,9 @@ Delegation is two modes. Same script, same JSON stdout. Pick the mode; do not in
 
 Unrelated new work: `run --fresh`, never `resume` onto the last thread.
 
-Do **not** spawn the same CLI as this host unless the user passed Claude `--settings` (a stored name or a file) or `--allow-nested`.
+Do **not** spawn the same CLI as this host unless the user passed Claude `--settings` (a stored name or a file) or `--allow-nested`. agy has no host marker to detect, so nothing blocks `--cli agy` from an agy host — do not do it on purpose.
 
-Claude, Codex, and Grok `run` / `resume` keep one child process open and can take more turns until the job is idle. Cursor, and any run with `--schema`, stays one-shot: the child exits after each turn.
+Claude, Codex, and Grok `run` / `resume` keep one child process open and can take more turns until the job is idle. Cursor, agy, and any run with `--schema`, stay one-shot: the child exits after each turn.
 
 ### Send into a running job
 
@@ -34,7 +34,9 @@ node "/absolute/path/to/this-skill/scripts/cli-delegate.mjs" send --id "<JOB_ID>
 | `next` | New turn after the current one, same session. | Start that turn now. |
 | `interrupt` | Stop the current turn, then start a new turn with this text. | Same as `next`. |
 
-Cursor and `--schema` cannot inject. `now` is accepted and run as `next`; the receipt and `messages[].delivery` say `fallback-next`. `next` waits for the child to exit, then resumes. `interrupt` kills the child, then resumes.
+Cursor, agy and `--schema` cannot inject. `now` is accepted and run as `next`; the receipt and `messages[].delivery` say `fallback-next`. `next` waits for the child to exit, then resumes. `interrupt` kills the child, then resumes.
+
+agy prints its `conversation_id` only when a turn finishes, so `interrupt` on agy **loses the thread**: the killed turn has no id to resume and the follow-up prompt opens a new conversation. Use `next` unless you mean to start over.
 
 `messages[].delivery` is `steered`, `queued`, `interrupted`, `fallback-next`, or `failed`. `status` adds `inboxPending` and `deliveries` (last 10). A finished job returns `error: "job_finished"` — use `resume`. The runner exits once, when no turn is running and the inbox is empty. `--timeout` and `extend` cover the whole job. On timeout the current turn stops, later messages stay queued, and `status` is `partial`.
 
@@ -48,7 +50,7 @@ The runner is `scripts/cli-delegate.mjs` in the same folder as this `SKILL.md`. 
 
 ### Find and resume recent sessions
 
-When the user asks what recent sessions exist, use `list` (`sessions` is an alias). It is read-only and does not start a child. Default scope is the current working directory; pass `--cwd` for another project. Omit `--cli` to list all four backends, or supply it to filter. `--limit` defaults to 20.
+When the user asks what recent sessions exist, use `list` (`sessions` is an alias). It is read-only and does not start a child. Default scope is the current working directory; pass `--cwd` for another project. Omit `--cli` to list all five backends, or supply it to filter. `--limit` defaults to 20.
 
 ```bash
 node "/absolute/path/to/this-skill/scripts/cli-delegate.mjs" list --cwd "<ABS_CWD>" --limit 10
@@ -58,6 +60,8 @@ node "/absolute/path/to/this-skill/scripts/cli-delegate.mjs" resume --cli grok -
 ```
 
 The list merges native transcripts and cli-delegate records, deduplicates by backend/session ID, and sorts by last update (not creation date). Rows include `cli`, `sessionId` (also `id`), `updatedAt`, `title` when available, `cwd`, `path`, and `source`. Recorded worktree sessions are included and resume reuses their checkout. A native transcript may live outside the delegate job history; `source: native` identifies it. Discovery does not guarantee the vendor still accepts every stored ID.
+
+agy is the thin case. A delegated agy session is listed from this skill's own records (`source: delegate`). The native scan reads `~/.gemini/antigravity-cli/conversations/<id>.meta`, which the agy TUI writes with the conversation's cwd — **print mode writes no `.meta`**, so an agy conversation this skill did not start (or that another tool started non-interactively) will not show up. Do not go hunting in the `.db` files for it; ask the user for the id.
 
 Show a compact list with backend, time, title/preview and ID. “Continue the latest Grok session” maps to `resume --cli grok --last`; `--resume-last` remains an alias. If the user selects a listed row, pass its exact `sessionId` and backend. If no backend is specified, inspect `list` first and use the selected row's backend. Multiple candidates without a selection or an explicit request for the latest require clarification. No sessions means report that result; do not silently create a new chat or continue one from another directory. A listing request alone does not authorize sending a follow-up. Same-host nesting still requires `--allow-nested` (or a Claude settings overlay).
 
@@ -85,7 +89,9 @@ node "/absolute/path/to/this-skill/scripts/cli-delegate.mjs" run --cli claude --
 
 Default: omit `--model` and `--effort`. The child CLI uses its own default. Do not invent an id and do not keep a roster in this skill. If the user named a model, pass `--model <id>` (and `--effort` if they named that too), or put vendor flags after `--`.
 
-Optional probe only: `models --cli grok|cursor|codex` wraps that vendor's list command (`grok models`, `cursor-agent models`, `codex debug models` slugs). Claude has no list command — `models --cli claude` returns `unsupported`.
+**agy is the one exception**: print mode has no default model of its own, so omitting `--model` sends `gemini-4-neon-high` (Neon). Pass `--model` for any other id from `models --cli agy`.
+
+Optional probe only: `models --cli grok|cursor|codex|agy` wraps that vendor's list command (`grok models`, `cursor-agent models`, `codex debug models` slugs, `agy models`). Claude has no list command — `models --cli claude` returns `unsupported`.
 
 ### Background and stop
 
@@ -118,8 +124,9 @@ Same wrap for every child: let the process finish, parse its machine output in t
 | Claude | live stream-json until the job is idle. `--schema` stays one JSON object | pre-assigned `--session-id` | last turn's `.result` |
 | Cursor | one JSON object per turn. `send` resumes | `chat_id` / `session_id` | last turn's `.result` |
 | Codex | live `app-server` until the job is idle. `--schema` stays `exec --json` | thread id | last turn's `agent_message` |
+| agy | one JSON object per turn (`-p --output-format json`). `send` resumes | `conversation_id` from the envelope | last turn's `response` |
 
-Do **not** peek mid-run for NDJSON; there is none in the host shell. Want tools, thoughts, or command dumps? `list --cli <name> --cwd "<ABS_CWD>"` then Read/Grep **slices** of a non-null `path` (Grok `updates.jsonl`, Claude project jsonl, Cursor `agent-transcripts`, Codex `rollout-*.jsonl`). Never slurp. `extract --file` if you only want spoken turns. Claude/Cursor/Grok store transcripts in a folder named after that cwd. Codex does not — rollouts live under `~/.codex/sessions/YYYY/MM/DD/`; discovery checks file activity and filters transcript cwd.
+Do **not** peek mid-run for NDJSON; there is none in the host shell. Want tools, thoughts, or command dumps? `list --cli <name> --cwd "<ABS_CWD>"` then Read/Grep **slices** of a non-null `path` (Grok `updates.jsonl`, Claude project jsonl, Cursor `agent-transcripts`, Codex `rollout-*.jsonl`). Never slurp. `extract --file` if you only want spoken turns. Claude/Cursor/Grok store transcripts in a folder named after that cwd. Codex does not — rollouts live under `~/.codex/sessions/YYYY/MM/DD/`; discovery checks file activity and filters transcript cwd. agy is **not text**: each conversation is a SQLite db at `~/.gemini/antigravity-cli/conversations/<id>.db` (`GEMINI_HOME` names that `.gemini` folder itself). Do not Read/Grep or `extract` that `path`; ask the child to summarize instead.
 
 To cancel: **stop that host background shell** (or the foreground exec). The child CLI is in the same process tree (`pwsh`/`bash` → `node` → grok/claude/cursor) and dies with it. Do not add a second stop/log layer in this script.
 
@@ -130,7 +137,7 @@ Need prior chat as context: put the **jsonl/transcript path** in the child promp
 | Flag | Meaning |
 |---|---|
 | `--prompt-file <path>` | Task brief from a file. Prefer this over `$(cat …)` / a huge quoted prompt. `--file` is **extract only**. |
-| `--schema <file>` | JSON Schema object. Grok/Claude `--json-schema` (inline JSON). Codex `--output-schema` (file). Cursor: not supported — put the shape in the brief. |
+| `--schema <file>` | JSON Schema object. Grok/Claude/agy `--json-schema` (inline JSON). Codex `--output-schema` (file). Cursor: not supported — put the shape in the brief. |
 | `--worktree` | New extra checkout from **this HEAD**, under `<repo>/.cli-delegate/worktrees/`. Same git objects, separate files. Does not copy uncommitted files. |
 | `--worktree-name <slug>` | Named lane (implies `--worktree`). A **persistent parallel environment** you `resume` into. Two names = two lanes. |
 | `--allow-stale` | Hide the “this lane is behind source HEAD” warning. |
@@ -140,7 +147,7 @@ Need prior chat as context: put the **jsonl/transcript path** in the child promp
 | `--fresh` | Force a new session |
 | `--read-only` | Review/plan, no edits |
 | `--settings <name\|file>` | Claude `--settings` overlay. A **name** from `config.json`, or a JSON path. **Omit** to leave Claude on its own default layers. |
-| `--model` / `--effort` | Optional. Omit unless the user named them. |
+| `--model` / `--effort` | Optional. Omit unless the user named them. agy: omitting `--model` sends `gemini-4-neon-high`. |
 | `--allow-nested` | Override same-host refusal |
 | `--timeout <ms>` | `run`: first slice, default 50 min. `extend`: extra ms from now, default 50 min. Prefer 10 min (`600000`) when the child is clearly finishing. |
 | `-- …` | Extra argv forwarded to the child CLI (after the prompt) |
@@ -225,7 +232,8 @@ Do not turn this into Teams / mailbox / wait / fan-in. Tools like Orca and Herdr
 
 - Two timeouts: runner `--timeout` (50 min, `extend` can add more) vs host shell (set once to the ceiling: Grok omit/`timeout: 0`, else 10 h). Cancel by stopping the host shell.
 - Do not assume every host will ping you when the child exits. Grok and Claude usually will; Codex often will not. Read stdout JSON if you were waiting; otherwise `status` / `show`.
-- The host does not drive a permission TUI. Write mode auto-approves; `--read-only` refuses writes. Codex write is full access (`danger-full-access` / `--dangerously-bypass-approvals-and-sandbox`; its workspace-write sandbox blocks `.git`). Claude write on the live path is `--permission-mode bypassPermissions`. Grok write passes `--always-approve`.
+- The host does not drive a permission TUI. Write mode auto-approves; `--read-only` refuses writes. Codex write is full access (`danger-full-access` / `--dangerously-bypass-approvals-and-sandbox`; its workspace-write sandbox blocks `.git`). Claude write on the live path is `--permission-mode bypassPermissions`. Grok write passes `--always-approve`. agy write passes `--dangerously-skip-permissions` (`--mode accept-edits` would still stop on non-edit tools); `--read-only` is `--mode plan`.
+- agy has no `--cwd` flag: `--cwd` / `--worktree` land as the child's spawn directory. agy also takes the prompt on argv (`-p`, no prompt-file flag), so a brief over ~30k characters should point at a file instead of inlining it.
 - Windows: `cursor-agent`, never bare `agent` (collides with Grok).
 - Windows Git Bash: the `node` path must use forward slashes (`C:/Users/...`), not backslashes. Do not wrap the child CLI in `bash.exe`. Python one-liners in Git Bash often print GBK as mojibake — set `PYTHONIOENCODING=utf-8` and `PYTHONUTF8=1`, or use `pwsh`.
 - State: `%LOCALAPPDATA%/cli-delegate` or `~/.local/share/cli-delegate` (`CLI_DELEGATE_HOME`). User config is `config.json` there — see **User config**.

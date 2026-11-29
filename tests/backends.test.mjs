@@ -22,6 +22,8 @@ import { extractResultText, extractSessionId } from "../skills/cli-delegate/scri
 test("normalizeCli aliases", () => {
   assert.equal(normalizeCli("cursor-agent"), "cursor")
   assert.equal(normalizeCli("CLAUDE"), "claude")
+  assert.equal(normalizeCli("antigravity"), "agy")
+  assert.equal(normalizeCli("AGY"), "agy")
   assert.equal(normalizeCli("nope"), null)
 })
 
@@ -133,11 +135,83 @@ test("codex write bypasses sandbox, read-only stays sandboxed", () => {
   }
 })
 
+test("agy print mode: flags first, prompt last, Neon by default", () => {
+  const inv = buildInvocation("agy", {
+    prompt: "say ok",
+    cwd: process.cwd(),
+    write: true,
+  })
+  assert.equal(inv.args[0], "--output-format")
+  assert.equal(inv.args[1], "json")
+  assert.equal(inv.args.at(-2), "-p")
+  assert.equal(inv.args.at(-1), "say ok")
+  assert.equal(inv.input, null)
+  assert.equal(inv.args[inv.args.indexOf("--model") + 1], "gemini-4-neon-high")
+  assert.ok(inv.args.includes("--dangerously-skip-permissions"))
+  assert.equal(inv.args.includes("--mode"), false)
+  assert.equal(inv.args.includes("stream-json"), false)
+})
+
+test("agy read-only plans; resume and --last map to -r and -c", () => {
+  const readInv = buildInvocation("agy", {
+    prompt: "review",
+    cwd: process.cwd(),
+    readOnly: true,
+    model: "gemini-4-carbon-high",
+    effort: "max",
+  })
+  assert.equal(readInv.args[readInv.args.indexOf("--mode") + 1], "plan")
+  assert.equal(readInv.args.includes("--dangerously-skip-permissions"), false)
+  assert.equal(readInv.args[readInv.args.indexOf("--model") + 1], "gemini-4-carbon-high")
+  assert.equal(readInv.args[readInv.args.indexOf("--effort") + 1], "max")
+
+  const resumeInv = buildInvocation("agy", {
+    prompt: "keep going",
+    cwd: process.cwd(),
+    resumeId: "conv-7",
+    write: true,
+  })
+  assert.equal(resumeInv.args[resumeInv.args.indexOf("-r") + 1], "conv-7")
+  assert.equal(resumeInv.assignedSessionId, null)
+
+  const lastInv = buildInvocation("agy", {
+    prompt: "keep going",
+    cwd: process.cwd(),
+    continueLast: true,
+    write: true,
+  })
+  assert.ok(lastInv.args.includes("-c"))
+  assert.equal(lastInv.args.includes("-r"), false)
+})
+
+test("agy json gives the reply and the conversation id", () => {
+  // Measured 2026-11-29 with agy 1.5.20, `-p --output-format json`.
+  const stdout = JSON.stringify({
+    conversation_id: "00000000-0000-4000-8000-000000000002",
+    status: "SUCCESS",
+    response: "OK\n",
+    duration_seconds: 100.35,
+    num_turns: 3,
+    usage: { input_tokens: 29343, output_tokens: 916, total_tokens: 30259 },
+  })
+  const interpreted = interpretOutput("agy", stdout, "", null)
+  assert.equal(interpreted.sessionId, "00000000-0000-4000-8000-000000000002")
+  assert.equal(interpreted.result, "OK")
+})
+
+test("agy without a json envelope falls back to stdout text", () => {
+  const interpreted = interpretOutput("agy", "OK\n", "booting agy\n", null)
+  assert.equal(interpreted.sessionId, null)
+  assert.equal(interpreted.result, "OK")
+})
+
 test("effort maps per cli", () => {
   assert.equal(effortForCli("grok", "xhigh"), "high")
   assert.equal(effortForCli("claude", "xhigh"), "xhigh")
   assert.equal(effortForCli("codex", "max"), "xhigh")
   assert.equal(effortForCli("cursor", "high"), "high")
+  assert.equal(effortForCli("agy", "max"), "max")
+  assert.equal(effortForCli("agy", "ultracode"), "max")
 })
 
 test("cursor model absorbs effort brackets", () => {

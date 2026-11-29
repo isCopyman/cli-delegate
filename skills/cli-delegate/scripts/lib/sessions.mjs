@@ -21,6 +21,20 @@ function cursorProjects(env = process.env) {
   return path.join(os.homedir(), ".cursor", "projects")
 }
 
+/**
+ * Antigravity: `GEMINI_HOME` names the `.gemini` directory itself (not its
+ * parent, unlike Gemini CLI's `GEMINI_CLI_HOME`).
+ */
+function geminiHome(env = process.env) {
+  const raw = String(env.GEMINI_HOME || "").trim()
+  if (!raw) return path.join(os.homedir(), ".gemini")
+  if (raw === "~") return os.homedir()
+  if (raw.startsWith("~/") || raw.startsWith("~\\")) {
+    return path.join(os.homedir(), raw.slice(2))
+  }
+  return raw
+}
+
 export function encodeClaudeProjectDir(cwd) {
   return path.resolve(cwd).replace(/[:/\\]/g, "-")
 }
@@ -172,6 +186,44 @@ function listCursor(cwd, limit, env) {
   return out
 }
 
+/**
+ * Antigravity keeps one SQLite db per conversation under
+ * `<gemini home>/antigravity-cli/conversations/<id>.db` plus a sibling
+ * `<id>.meta` JSON that records the workspace.
+ *
+ * Measured 2026-11-29 (agy 1.5.20): the TUI writes `.meta`, print mode does
+ * not, and the cwd inside the `.db` is a protobuf blob. A db with no `.meta`
+ * therefore has no readable workspace and is skipped instead of guessed at —
+ * delegated runs are found through this skill's own job records.
+ */
+function listAgy(cwd, limit, env) {
+  const dir = path.join(geminiHome(env), "antigravity-cli", "conversations")
+  if (!fs.existsSync(dir)) return []
+  let names = []
+  try {
+    names = fs.readdirSync(dir).filter((name) => name.endsWith(".meta"))
+  } catch {
+    return []
+  }
+  const out = []
+  for (const name of names) {
+    const metaFile = path.join(dir, name)
+    const meta = readJson(metaFile)
+    if (!meta?.cwd || !cwdMatches(meta.cwd, cwd)) continue
+    const id = name.replace(/\.meta$/i, "")
+    const db = path.join(dir, `${id}.db`)
+    const hasDb = fs.existsSync(db)
+    const stamps = [mtimeIso(metaFile), hasDb ? mtimeIso(db) : null].filter(Boolean).sort()
+    out.push({
+      id,
+      title: null,
+      updatedAt: stamps[stamps.length - 1] || null,
+      path: hasDb ? db : metaFile,
+    })
+  }
+  return out
+}
+
 function cwdMatches(left, right) {
   const a = path.resolve(left)
   const b = path.resolve(right)
@@ -294,6 +346,7 @@ export function listNativeSessions(cli, cwd, options = {}, env = process.env) {
   else if (cli === "claude") rows = listClaude(resolved, limit, env)
   else if (cli === "cursor") rows = listCursor(resolved, limit, env)
   else if (cli === "codex") rows = listCodex(resolved, limit, env)
+  else if (cli === "agy") rows = listAgy(resolved, limit, env)
   else return []
   const seen = new Set()
   return rows

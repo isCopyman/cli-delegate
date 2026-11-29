@@ -1,4 +1,4 @@
-import { CLI_NAMES } from "./backends.mjs"
+import { AGY_DEFAULT_MODEL, CLI_NAMES } from "./backends.mjs"
 
 export const NO_LIST_NOTE =
   "No models-list command. Omit --model; the child uses its own default."
@@ -9,6 +9,7 @@ export function modelListArgs(cli) {
   if (cli === "codex") {
     return { args: ["debug", "models"], source: "codex debug models" }
   }
+  if (cli === "agy") return { args: ["models"], source: "agy models" }
   if (cli === "claude") {
     return {
       args: null,
@@ -97,10 +98,32 @@ export function parseCodexModels(text) {
   return { default: defaultId, models }
 }
 
+/**
+ * `agy models` prints a "Fetching available models..." banner, then one
+ * `id<TAB>label` row per model. The vendor marks no default, so the row this
+ * skill would actually send (Neon) is the one flagged.
+ */
+export function parseAgyModels(text) {
+  const models = []
+  for (const line of String(text ?? "").split(/\r?\n/)) {
+    const row = line.match(/^(\S+)\t+(.*)$/)
+    if (!row) continue
+    const id = row[1]
+    models.push({
+      id,
+      label: row[2].trim() || null,
+      default: id === AGY_DEFAULT_MODEL,
+    })
+  }
+  const defaultId = models.some((m) => m.default) ? AGY_DEFAULT_MODEL : null
+  return { default: defaultId, models }
+}
+
 export function parseModelList(cli, text) {
   if (cli === "grok") return parseGrokModels(text)
   if (cli === "cursor") return parseCursorModels(text)
   if (cli === "codex") return parseCodexModels(text)
+  if (cli === "agy") return parseAgyModels(text)
   return { default: null, models: [] }
 }
 
@@ -115,6 +138,13 @@ export function effortHint(cli) {
     return {
       flag: '-c model_reasoning_effort="<level>"',
       values: ["low", "medium", "high", "xhigh", "max"],
+    }
+  }
+  if (cli === "agy") {
+    return {
+      flag: "--effort",
+      values: ["low", "medium", "high", "xhigh", "max"],
+      note: `Model ids carry their own effort suffix. Omitting --model sends ${AGY_DEFAULT_MODEL}.`,
     }
   }
   if (cli === "cursor") {

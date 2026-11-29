@@ -5,6 +5,8 @@ const SESSION_KEYS = [
   "threadId",
   "chat_id",
   "chatId",
+  "conversation_id",
+  "conversationId",
 ]
 
 const RESULT_KEYS = ["result", "message", "text", "content", "last_agent_message"]
@@ -65,7 +67,7 @@ export function extractSessionId(text) {
   }
 
   const match = String(text ?? "").match(
-    /(?:session[_ ]id|chat[_ ]id|thread[_ ]id)["\s:=]+([0-9a-fA-F-]{8,})/i
+    /(?:session[_ ]id|chat[_ ]id|thread[_ ]id|conversation[_ ]id)["\s:=]+([0-9a-fA-F-]{8,})/i
   )
   return match ? match[1] : null
 }
@@ -218,10 +220,36 @@ export function interpretCodexOutput(stdout, stderr, assignedSessionId, lastMess
   return { sessionId, result: stripCodexBanners(stdout) }
 }
 
+/**
+ * Antigravity `-p --output-format json`: one envelope per turn, carrying the
+ * reply plus the conversation id that `-r` takes. `--output-format
+ * stream-json` (only via `--`) lands on the generic ndjson path instead.
+ */
+export function interpretAgyOutput(stdout, stderr, assignedSessionId) {
+  const obj = lastJsonObject(stdout) || lastJsonObject(stderr)
+  if (obj) {
+    const sessionId = sessionFromObject(obj) || assignedSessionId || null
+    for (const key of ["response", "result", "text", "message", "content"]) {
+      const value = obj[key]
+      if (typeof value === "string" && value.trim()) {
+        return { sessionId, result: value.trim() }
+      }
+    }
+    const nested = resultFromObject(obj)
+    if (nested) return { sessionId, result: nested }
+    if (obj.error) return { sessionId, result: asResultText(obj.error) }
+  }
+  return {
+    sessionId: assignedSessionId || extractSessionId(stdout) || extractSessionId(stderr) || null,
+    result: extractResultText(stdout) || extractResultText(stderr) || "",
+  }
+}
+
 export function interpretCliOutput(cli, stdout, stderr, assignedSessionId, lastMessage) {
   if (cli === "grok") return interpretGrokOutput(stdout, stderr, assignedSessionId)
   if (cli === "claude") return interpretClaudeOutput(stdout, stderr, assignedSessionId)
   if (cli === "cursor") return interpretCursorOutput(stdout, stderr, assignedSessionId)
+  if (cli === "agy") return interpretAgyOutput(stdout, stderr, assignedSessionId)
   if (cli === "codex") {
     return interpretCodexOutput(stdout, stderr, assignedSessionId, lastMessage)
   }

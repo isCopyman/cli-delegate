@@ -2,7 +2,9 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import {
+  effortHint,
   modelListArgs,
+  parseAgyModels,
   parseCodexModels,
   parseCursorModels,
   parseGrokModels,
@@ -79,4 +81,28 @@ test("grok and cursor list from vendor argv", () => {
   assert.deepEqual(modelListArgs("grok").args, ["models"])
   assert.deepEqual(modelListArgs("cursor").args, ["models"])
   assert.deepEqual(modelListArgs("codex").args, ["debug", "models"])
+  assert.deepEqual(modelListArgs("agy").args, ["models"])
+})
+
+test("parse agy models tab rows and flag the pinned default", () => {
+  const text = [
+    "Fetching available models...",
+    "gemini-4-neon-high\tGemini 4 Neon (High)",
+    "gemini-4-carbon-medium\tGemini 4 Carbon (Medium)",
+    "claude-opus-5-5-high\tClaude Opus 5.5 (High)",
+    "",
+  ].join("\n")
+  const parsed = parseAgyModels(text)
+  assert.equal(parsed.default, "gemini-4-neon-high")
+  assert.deepEqual(
+    parsed.models.map((m) => m.id),
+    ["gemini-4-neon-high", "gemini-4-carbon-medium", "claude-opus-5-5-high"]
+  )
+  assert.equal(parsed.models[0].label, "Gemini 4 Neon (High)")
+  assert.equal(parsed.models[0].default, true)
+  assert.equal(parsed.models[1].default, false)
+  assert.equal(parseAgyModels("Fetching available models...").models.length, 0)
+  assert.equal(parseAgyModels("gemini-4-carbon-low\tCarbon (Low)").default, null)
+  assert.deepEqual(parseModelList("agy", text), parsed)
+  assert.equal(effortHint("agy").values.includes("max"), true)
 })

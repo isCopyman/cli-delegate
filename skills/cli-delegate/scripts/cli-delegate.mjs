@@ -52,8 +52,8 @@ import {
 } from "./lib/state.mjs"
 
 const USAGE = `Usage:
-  node cli-delegate.mjs run --cli <grok|cursor|claude|codex> [options] <prompt>
-  node cli-delegate.mjs resume --cli <grok|cursor|claude|codex> [--id <session>] [prompt]
+  node cli-delegate.mjs run --cli <grok|cursor|claude|codex|agy> [options] <prompt>
+  node cli-delegate.mjs resume --cli <grok|cursor|claude|codex|agy> [--id <session>] [prompt]
   node cli-delegate.mjs send --id <jobId> --mode now|next|interrupt (--prompt "…" | --prompt-file <abs>)
   node cli-delegate.mjs status [--cli <name>] [--cwd <dir>]
   node cli-delegate.mjs show <jobId>
@@ -70,11 +70,12 @@ const USAGE = `Usage:
 Options for run/resume:
   --cwd <dir>            Workspace (default: current directory)
   --prompt-file <path>   Task brief from a file (prefer this over a quoted prompt)
-  --schema <file>        JSON Schema file. Grok/Claude: --json-schema; Codex: --output-schema
+  --schema <file>        JSON Schema file. Grok/Claude/agy: --json-schema; Codex: --output-schema
   --worktree             New throwaway git worktree from the current checkout HEAD
   --worktree-name <slug> Sticky named lane (implies --worktree). Reuse across runs
   --allow-stale          Do not warn when a reused worktree is behind source HEAD
   --model <id>           Optional. Omit to use the child CLI default
+                         (agy has no print-mode default: omitting sends gemini-4-neon-high)
   --effort <level>       Optional. Unified effort: low|medium|high|xhigh|max
   --settings <name|file> Claude overlay. Name from config.json, or a JSON path.
                          Omit to leave Claude on its own default settings.
@@ -111,7 +112,7 @@ function parseArgs(argv) {
 
 function requireCli(raw) {
   const cli = normalizeCli(raw)
-  if (!cli) fail(`Unknown --cli '${raw}'. Use grok, cursor, claude, or codex.`)
+  if (!cli) fail(`Unknown --cli '${raw}'. Use grok, cursor, claude, codex, or agy.`)
   return cli
 }
 
