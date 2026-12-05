@@ -7,6 +7,7 @@ import { PassThrough } from "node:stream"
 import { test } from "node:test"
 
 import { attachAgy, agyLiveArgs } from "../skills/cli-delegate/scripts/lib/live-agy.mjs"
+import { AGY_READ_ONLY_SETTINGS } from "../skills/cli-delegate/scripts/lib/backends.mjs"
 import { attachClaude, claudeLiveArgs } from "../skills/cli-delegate/scripts/lib/live-claude.mjs"
 import { attachCodex, codexLiveArgs, codexPermission } from "../skills/cli-delegate/scripts/lib/live-codex.mjs"
 import { attachGrok, grokLiveArgs } from "../skills/cli-delegate/scripts/lib/live-grok.mjs"
@@ -320,6 +321,8 @@ test("live argv maps permissions the same way as one-shot", () => {
       "conv-9",
       "--mode",
       "plan",
+      "--settings",
+      AGY_READ_ONLY_SETTINGS,
       "--model",
       "m",
       "--effort",

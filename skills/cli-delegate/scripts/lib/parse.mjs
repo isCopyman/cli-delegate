@@ -221,6 +221,18 @@ export function interpretCodexOutput(stdout, stderr, assignedSessionId, lastMess
 }
 
 /**
+ * agy reports a turn whose tool was auto-denied as SUCCESS with an empty
+ * reply; say what was denied instead of passing the silence on.
+ */
+export function agyDeniedReply(body) {
+  const denied = Array.isArray(body?.denied_actions) ? body.denied_actions : []
+  const response = body?.response == null ? "" : String(body.response)
+  if (!denied.length || response.trim()) return null
+  const names = denied.map((d) => d?.action || d?.display_name || "?").join(", ")
+  return `agy denied ${names}: headless mode cannot ask for that permission, so the turn ended with no reply`
+}
+
+/**
  * Antigravity one-shot `-p --output-format json` (the `--schema` path): one
  * envelope per turn, carrying the reply plus the conversation id that `-r`
  * takes. Live runs read `init` / `result` in live-agy.mjs instead.
@@ -229,6 +241,8 @@ export function interpretAgyOutput(stdout, stderr, assignedSessionId) {
   const obj = lastJsonObject(stdout) || lastJsonObject(stderr)
   if (obj) {
     const sessionId = sessionFromObject(obj) || assignedSessionId || null
+    const denied = agyDeniedReply(obj)
+    if (denied) return { sessionId, result: denied, failed: true }
     for (const key of ["response", "result", "text", "message", "content"]) {
       const value = obj[key]
       if (typeof value === "string" && value.trim()) {

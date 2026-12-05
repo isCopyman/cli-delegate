@@ -1,4 +1,4 @@
-import { AGY_DEFAULT_MODEL } from "./backends.mjs"
+import { AGY_DEFAULT_MODEL, AGY_READ_ONLY_SETTINGS, agyDeniedReply } from "./backends.mjs"
 import { readJsonLines, writeJsonLine } from "./lines.mjs"
 import { killProcessTree } from "./spawn.mjs"
 
@@ -20,7 +20,7 @@ export function agyLiveArgs(options) {
   ]
   if (options.resumeId) args.push("--conversation", options.resumeId)
   if (options.write) args.push("--dangerously-skip-permissions")
-  else args.push("--mode", "plan")
+  else args.push("--mode", "plan", "--settings", AGY_READ_ONLY_SETTINGS)
   args.push("--model", options.model || AGY_DEFAULT_MODEL)
   if (options.effort) args.push("--effort", options.effort)
   if (Array.isArray(options.extraArgs)) args.push(...options.extraArgs)
@@ -89,6 +89,8 @@ export function attachAgy(child) {
     }
     const resolve = waiters.shift()
     if (!resolve) return
+    const denied = agyDeniedReply(body)
+    if (denied) return resolve({ status: "error", result: denied })
     const response = body.response == null ? "" : String(body.response)
     resolve({
       status: body.status === "SUCCESS" ? "completed" : "error",

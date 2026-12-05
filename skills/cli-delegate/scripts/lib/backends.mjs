@@ -6,6 +6,7 @@ import process from "node:process"
 import os from "node:os"
 
 import { interpretCliOutput } from "./parse.mjs"
+export { agyDeniedReply } from "./parse.mjs"
 import { schemaArgs } from "./schema.mjs"
 import { DEFAULT_TIMEOUT_MS, runProcess, which, writeTempPrompt } from "./spawn.mjs"
 
@@ -17,6 +18,21 @@ export const CLI_NAMES = ["grok", "cursor", "claude", "codex", "agy"]
  * Pin Neon instead, so a delegated run is reproducible.
  */
 export const AGY_DEFAULT_MODEL = "gemini-4-neon-high"
+
+/**
+ * Read-only agy runs in plan mode, where reading a file outside the
+ * workspace (a global AGENTS.md the prompt points at, a sibling repo) needs
+ * a permission that headless mode cannot ask for. agy then auto-denies it
+ * and ends the turn with an empty reply and `status: SUCCESS` (measured
+ * 2026-12-05, agy 1.5.x). Pre-allow the reading tools for the session; a
+ * bare tool name is not accepted, `name(*)` is.
+ */
+export const AGY_READ_ONLY_SETTINGS = JSON.stringify({
+  permissions: {
+    allow: ["read_file(*)", "view_file(*)", "list_dir(*)", "grep_search(*)", "find_by_name(*)"],
+  },
+})
+
 
 export function normalizeCli(value) {
   const raw = String(value ?? "")
@@ -244,7 +260,7 @@ export function buildInvocation(cli, options) {
       // `--mode accept-edits` would still stop on non-edit tools.
       args.push("--dangerously-skip-permissions")
     } else {
-      args.push("--mode", "plan")
+      args.push("--mode", "plan", "--settings", AGY_READ_ONLY_SETTINGS)
     }
     args.push("--model", model || AGY_DEFAULT_MODEL)
     if (effort) args.push("--effort", effort)

@@ -161,6 +161,9 @@ test("agy read-only plans; resume and --last map to -r and -c", () => {
     effort: "max",
   })
   assert.equal(readInv.args[readInv.args.indexOf("--mode") + 1], "plan")
+  // Plan mode alone auto-denies reading outside the workspace (no reply).
+  const allow = JSON.parse(readInv.args[readInv.args.indexOf("--settings") + 1]).permissions.allow
+  assert.ok(allow.includes("read_file(*)"))
   assert.equal(readInv.args.includes("--dangerously-skip-permissions"), false)
   assert.equal(readInv.args[readInv.args.indexOf("--model") + 1], "gemini-4-carbon-high")
   assert.equal(readInv.args[readInv.args.indexOf("--effort") + 1], "max")
@@ -197,6 +200,24 @@ test("agy json gives the reply and the conversation id", () => {
   const interpreted = interpretOutput("agy", stdout, "", null)
   assert.equal(interpreted.sessionId, "00000000-0000-4000-8000-000000000002")
   assert.equal(interpreted.result, "OK")
+})
+
+test("agy auto-denied tool is an error, not an empty success", () => {
+  // Measured 2026-12-05: plan mode, headless, a read outside the workspace.
+  const stdout = JSON.stringify({
+    conversation_id: "00000000-0000-4000-8000-000000000003",
+    status: "SUCCESS",
+    response: "",
+    num_turns: 1,
+    denied_actions: [{ action: "read_file", display_name: "ReadFile" }],
+  })
+  const interpreted = interpretOutput("agy", stdout, "", null)
+  assert.equal(interpreted.failed, true)
+  assert.match(interpreted.result, /denied read_file/)
+  // A reply that came through despite a denial is still the reply.
+  const answered = interpretOutput("agy", JSON.stringify({ status: "SUCCESS", response: "ok", denied_actions: [{ action: "read_file" }] }), "", null)
+  assert.equal(answered.failed, undefined)
+  assert.equal(answered.result, "ok")
 })
 
 test("agy without a json envelope falls back to stdout text", () => {

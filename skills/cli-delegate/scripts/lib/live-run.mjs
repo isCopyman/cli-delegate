@@ -567,7 +567,9 @@ export async function runOneshotJob(spec) {
       break
     }
     if (killForInterrupt) pushTurn(turns, trigger, "interrupted", interpreted.result)
-    else if (spawned.exitCode === 0) pushTurn(turns, trigger, "completed", interpreted.result)
+    else if (spawned.exitCode === 0 && !interpreted.failed) {
+      pushTurn(turns, trigger, "completed", interpreted.result)
+    }
     else pushTurn(turns, trigger, "error", interpreted.result)
 
     const idle = await takeInbox(jobId, env, {
