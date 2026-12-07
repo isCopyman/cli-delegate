@@ -1,5 +1,6 @@
 #requires -Version 7
-# Copy skills/cli-delegate onto skillshare sources without nesting scripts/scripts.
+# Copy skills/cli-delegate (SKILL.md, references, config example, scripts)
+# onto skillshare sources without nesting scripts/scripts.
 # PowerShell Copy-Item -Recurse into an existing dest\scripts creates dest\scripts\scripts.
 $ErrorActionPreference = "Stop"
 $src = (Resolve-Path (Join-Path $PSScriptRoot "skills\cli-delegate")).Path
@@ -7,6 +8,14 @@ $src = (Resolve-Path (Join-Path $PSScriptRoot "skills\cli-delegate")).Path
 function Sync-SkillDir([string]$dest) {
   New-Item -ItemType Directory -Force -Path $dest | Out-Null
   Copy-Item -Force (Join-Path $src "SKILL.md") (Join-Path $dest "SKILL.md")
+  $refsSrc = Join-Path $src "references"
+  $refsDest = Join-Path $dest "references"
+  if (Test-Path -LiteralPath $refsSrc) {
+    if (Test-Path -LiteralPath $refsDest) {
+      Remove-Item -LiteralPath $refsDest -Recurse -Force
+    }
+    Copy-Item -Recurse -Force $refsSrc $refsDest
+  }
   $example = Join-Path $src "config.example.json"
   if (Test-Path $example) {
     Copy-Item -Force $example (Join-Path $dest "config.example.json")
