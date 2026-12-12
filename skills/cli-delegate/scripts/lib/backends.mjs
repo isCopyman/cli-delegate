@@ -18,6 +18,19 @@ export const CLI_NAMES = ["grok", "cursor", "claude", "codex", "agy"]
  * Pin Neon instead, so a delegated run is reproducible.
  */
 export const AGY_DEFAULT_MODEL = "gemini-4-neon-high"
+/** The user's pick for delegated Codex work (2026-12-12): GPT-6.3 Astra at
+ * xhigh. Used only when the caller names no model / effort. */
+export const CODEX_DEFAULT_MODEL = "gpt-6.3-astra"
+export const CODEX_DEFAULT_EFFORT = "xhigh"
+
+/** Model and effort a run actually asks for: the caller's, else the CLI's
+ * default here (Codex), else none — the child CLI's own default. */
+export function withCliDefaults(cli, model, effort) {
+  if (cli === "codex") {
+    return { model: model || CODEX_DEFAULT_MODEL, effort: effort || CODEX_DEFAULT_EFFORT }
+  }
+  return { model: model || null, effort: effort || null }
+}
 
 /**
  * Read-only agy runs in plan mode, where reading a file outside the
@@ -163,8 +176,9 @@ export function buildInvocation(cli, options) {
   const write = options.readOnly ? false : options.write !== false
   const resumeId = options.resumeId || null
   const continueLast = Boolean(options.continueLast) && !resumeId
-  const model = options.model || null
-  const effort = effortForCli(cli, options.effort)
+  const picked = withCliDefaults(cli, options.model, options.effort)
+  const model = picked.model
+  const effort = effortForCli(cli, picked.effort)
   const extra = Array.isArray(options.extraArgs) ? options.extraArgs.map(String) : []
   const longPrompt = prompt.length > 3500
   const assignedSessionId =

@@ -246,7 +246,7 @@ test("cursor model absorbs effort brackets", () => {
   assert.equal(cursorModelWithEffort("composer", null), "composer")
 })
 
-test("omit --model unless the caller passed one", () => {
+test("grok/claude/cursor omit --model unless the caller passed one", () => {
   const grok = buildInvocation("grok", {
     prompt: "x",
     cwd: process.cwd(),
@@ -266,15 +266,6 @@ test("omit --model unless the caller passed one", () => {
     cwd: process.cwd(),
   })
   assert.equal(cursor.args.includes("--model"), false)
-  const codex = buildInvocation("codex", {
-    prompt: "x",
-    cwd: process.cwd(),
-  })
-  try {
-    assert.equal(codex.args.includes("--model"), false)
-  } finally {
-    tmpCleanup(codex.lastMessageFile)
-  }
 })
 
 test("claude and grok get --effort; codex gets config", () => {
@@ -578,4 +569,23 @@ test("session dir encoding matches on-disk names", () => {
     encodeCursorProjectDir("D:\\projects\\sample\\work\\app"),
     "D-projects-sample-work-app"
   )
+})
+
+test("codex defaults to gpt-6.3-astra at xhigh; explicit flags win", () => {
+  const inv = buildInvocation("codex", { prompt: "hi", cwd: process.cwd(), write: true })
+  tmpCleanup(inv.lastMessageFile)
+  const joined = inv.args.join(" ")
+  assert.ok(joined.includes("gpt-6.3-astra"), joined)
+  assert.ok(joined.includes('model_reasoning_effort="xhigh"'), joined)
+  const own = buildInvocation("codex", {
+    prompt: "hi",
+    cwd: process.cwd(),
+    write: true,
+    model: "gpt-6.2-sol",
+    effort: "high",
+  })
+  tmpCleanup(own.lastMessageFile)
+  const ownJoined = own.args.join(" ")
+  assert.ok(ownJoined.includes("gpt-6.2-sol") && !ownJoined.includes("gpt-6.3-astra"), ownJoined)
+  assert.ok(ownJoined.includes('model_reasoning_effort="high"'), ownJoined)
 })

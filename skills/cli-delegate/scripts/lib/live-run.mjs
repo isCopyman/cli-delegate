@@ -1,7 +1,7 @@
 import crypto from "node:crypto"
 import { spawn } from "node:child_process"
 
-import { buildInvocation, effortForCli, interpretOutput, tmpCleanup } from "./backends.mjs"
+import { buildInvocation, effortForCli, interpretOutput, tmpCleanup, withCliDefaults } from "./backends.mjs"
 import { commitDelivery, listPending, publicDelivery } from "./inbox.mjs"
 import { attachAgy, agyLiveArgs } from "./live-agy.mjs"
 import { attachClaude, claudeLiveArgs } from "./live-claude.mjs"
@@ -159,8 +159,6 @@ export async function runLiveJob(spec) {
     write,
     resumeId,
     continueLast,
-    model,
-    effort,
     settings,
     extraArgs,
     jobId,
@@ -169,6 +167,7 @@ export async function runLiveJob(spec) {
     onSpawn,
     onSession,
   } = spec
+  const { model, effort } = withCliDefaults(cli, spec.model, spec.effort)
   const mappedEffort = effortForCli(cli, effort)
   const sessionHint = cli === "claude" && !resumeId && !continueLast ? crypto.randomUUID() : null
   const childEnvVars = childEnv(cli, env)

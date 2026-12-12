@@ -25,11 +25,13 @@ node "/absolute/path/to/this-skill/scripts/cli-delegate.mjs" config set claude.s
 node "/absolute/path/to/this-skill/scripts/cli-delegate.mjs" run --cli claude --cwd "<ABS_CWD>" --settings cpa --prompt-file "<ABS_BRIEF>"
 ```
 
-## Models and the agy default
+## Models and the agy / Codex defaults
 
 Default: omit `--model` and `--effort`. The child CLI uses its own default. Do not invent an id and do not keep a roster in this skill. If the user named a model, pass `--model <id>` (and `--effort` if they named that too), or put vendor flags after `--`.
 
-**agy is the one exception**: print mode has no default model of its own, so omitting `--model` sends `gemini-4-neon-high` (Neon). Pass `--model` for any other id from `models --cli agy`.
+**Two exceptions:**
+- **agy**: print mode has no default model of its own, so omitting `--model` sends `gemini-4-neon-high` (Neon). Pass `--model` for any other id from `models --cli agy`.
+- **Codex**: the user's pick for delegated work. Omitting `--model` sends `gpt-6.3-astra`, omitting `--effort` sends `xhigh`. Pass either to override (e.g. `--effort high` for lighter jobs).
 
 Optional probe only: `models --cli grok|cursor|codex|agy` wraps that vendor's list command (`grok models`, `cursor-agent models`, `codex debug models` slugs, `agy models`). Claude has no list command — `models --cli claude` returns `unsupported`.
 

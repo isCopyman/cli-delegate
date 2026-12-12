@@ -75,7 +75,8 @@ Options for run/resume:
   --worktree-name <slug> Sticky named lane (implies --worktree). Reuse across runs
   --allow-stale          Do not warn when a reused worktree is behind source HEAD
   --model <id>           Optional. Omit to use the child CLI default
-                         (agy has no print-mode default: omitting sends gemini-4-neon-high)
+                         (agy has no print-mode default: omitting sends gemini-4-neon-high;
+                          codex: omitting sends gpt-6.3-astra, effort xhigh)
   --effort <level>       Optional. Unified effort: low|medium|high|xhigh|max
   --settings <name|file> Claude overlay. Name from config.json, or a JSON path.
                          Omit to leave Claude on its own default settings.
