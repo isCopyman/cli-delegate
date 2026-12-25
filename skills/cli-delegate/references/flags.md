@@ -31,7 +31,10 @@ node "/absolute/path/to/this-skill/scripts/cli-delegate.mjs" extract --file "<js
 | `--fresh` | Force a new session |
 | `--read-only` | Review/plan, no edits |
 | `--settings <name\|file>` | Claude `--settings` overlay. A **name** from `config.json`, or a JSON path. **Omit** to leave Claude on its own default layers. |
-| `--model` / `--effort` | Optional. Omit unless the user named them. agy: omitting `--model` sends `gemini-4-neon-high`. Codex: omitting sends `gpt-6.3-astra` / `xhigh`. |
+| `--model` / `--effort` | Optional. Omit unless the user named them. agy: omitting `--model` sends `gemini-4-neon-high`. Codex: omitting sends `gpt-6.3-astra` / `xhigh`, and it also takes `ultra` and `persistent` (see workers.md). |
+| `--name <worker>` | Name the job; every command that takes a job id takes the name. One running job per name. The child gets a note on how to `report`. |
+| `--detach` | Return once the job has started. It has its own process and outlives this shell and host. Default `--timeout` becomes 12 h. |
+| `--account <name>` | Codex: run on the login stored as `codex.accounts.<name>`. Omit for `~/.codex` (or `CODEX_HOME`). |
 | `--allow-nested` | Override same-host refusal |
 | `--timeout <ms>` | `run`: first slice, default 50 min. `extend`: extra ms from now, default 50 min. Prefer 10 min (`600000`) when the child is clearly finishing. |
 | `-- …` | Extra argv forwarded to the child CLI (after the prompt) |

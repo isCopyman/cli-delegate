@@ -10,8 +10,11 @@ export class ConfigError extends Error {}
 
 const ALIAS_RE = /^[a-zA-Z][a-zA-Z0-9_-]*$/
 
+/** The folder variable that decides which login a CLI uses. */
+const ACCOUNT_HOME = { codex: "CODEX_HOME" }
+
 export function emptyConfig() {
-  return { claude: { settings: {} } }
+  return { claude: { settings: {} }, codex: { accounts: {} } }
 }
 
 export function configPath(env = process.env) {
@@ -75,7 +78,10 @@ function normalizeSettingsMap(raw) {
 
 export function normalizeConfig(raw) {
   const src = stripComments(raw && typeof raw === "object" ? raw : {})
-  return { claude: { settings: normalizeSettingsMap(src.claude?.settings) } }
+  return {
+    claude: { settings: normalizeSettingsMap(src.claude?.settings) },
+    codex: { accounts: normalizeSettingsMap(src.codex?.accounts) },
+  }
 }
 
 export function loadConfig(env = process.env) {
@@ -112,6 +118,10 @@ export function knownConfigKeys(config) {
       keys.push(`claude.settings.${name}`)
     }
   }
+  keys.push("codex.accounts")
+  for (const name of Object.keys(config?.codex?.accounts || {}).sort()) {
+    keys.push(`codex.accounts.${name}`)
+  }
   return keys
 }
 
@@ -126,47 +136,50 @@ export function probeClaudeSettings(config) {
 
 function parseKey(key) {
   const raw = String(key ?? "").trim()
-  if (raw === "claude.settings") return { kind: "map" }
-  const match = raw.match(/^claude\.settings\.([^.]+)$/)
+  const match = raw.match(/^(claude\.settings|codex\.accounts)(?:\.([^.]+))?$/)
   if (match) {
-    assertAlias(match[1])
-    return { kind: "alias", name: match[1] }
+    const [, table, name] = match
+    if (name === undefined) return { kind: "map", table }
+    assertAlias(name)
+    return { kind: "alias", table, name }
   }
   throw new ConfigError(
-    `Unknown config key '${key}'. Use claude.settings or claude.settings.<name>.`
+    `Unknown config key '${key}'. Use claude.settings.<name> or codex.accounts.<name>.`
   )
+}
+
+function tableOf(config, table) {
+  const [cli, key] = table.split(".")
+  config[cli] ||= {}
+  if (!config[cli][key] || typeof config[cli][key] !== "object") config[cli][key] = {}
+  return config[cli][key]
 }
 
 export function getConfigValue(config, key) {
   const spec = parseKey(key)
-  const settings = config.claude?.settings || {}
-  if (spec.kind === "map") return settings
-  return settings[spec.name] ?? null
+  const table = tableOf(config, spec.table)
+  if (spec.kind === "map") return table
+  return table[spec.name] ?? null
 }
 
 export function setConfigValue(config, key, rawValue) {
   const spec = parseKey(key)
-  if (!config.claude) config.claude = { settings: {} }
-  if (!config.claude.settings || typeof config.claude.settings !== "object") {
-    config.claude.settings = {}
-  }
+  const table = tableOf(config, spec.table)
   if (spec.kind === "map") {
-    throw new ConfigError(
-      "Set a named link: config set claude.settings.cpa <path> (or another name)."
-    )
+    throw new ConfigError(`Set a named link: config set ${spec.table}.<name> <path>.`)
   }
   const trimmed = rawValue == null ? "" : String(rawValue).trim()
   if (!trimmed || trimmed === "null") {
-    delete config.claude.settings[spec.name]
+    delete table[spec.name]
     return null
   }
   if (!looksLikeSettingsPath(trimmed) && !path.isAbsolute(trimmed)) {
     throw new ConfigError(
-      `claude.settings.${spec.name} must be a JSON file path, not '${trimmed}'.`
+      `${spec.table}.${spec.name} must be a path, not '${trimmed}'.`
     )
   }
   const value = resolveSettingsPath(trimmed)
-  config.claude.settings[spec.name] = value
+  table[spec.name] = value
   return value
 }
 
@@ -213,4 +226,29 @@ export function applyUserConfig(options, env = process.env) {
   requireSettingsFile(file, "--settings", env)
   options.settings = file
   return config
+}
+
+/**
+ * `--account <name>`: run the child on another login. Every login has its own
+ * folder; the folder is used where it is and never copied, because a vendor
+ * revokes a login that two folders renew.
+ */
+export function accountEnv(cli, account, env = process.env) {
+  if (!account) return env
+  const variable = ACCOUNT_HOME[cli]
+  if (!variable) throw new ConfigError(`--account is for ${Object.keys(ACCOUNT_HOME).join(", ")}, not ${cli}.`)
+  const accounts = loadConfig(env)[cli]?.accounts || {}
+  const known = Object.keys(accounts)
+  if (!Object.hasOwn(accounts, account)) {
+    throw new ConfigError(
+      known.length
+        ? `Unknown account '${account}'. Known: ${known.join(", ")}`
+        : `Unknown account '${account}'. Store its folder first: config set ${cli}.accounts.${account} <folder>`
+    )
+  }
+  const folder = accounts[account]
+  if (!fs.existsSync(path.join(folder, "auth.json"))) {
+    throw new ConfigError(`${cli}.accounts.${account}: no login in ${folder}. Sign in there with ${variable} set to it.`)
+  }
+  return { ...env, [variable]: folder }
 }

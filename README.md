@@ -13,10 +13,11 @@ This is the cheap substitute for a same-vendor subagent. Claude Code subagents b
 
 Coding CLIs already know how to continue a thread (`grok -r`, `claude -r`, `cursor-agent --resume`, `codex exec resume`). Official bridges (Grok’s Claude plugin, Cursor-in-Claude plugins) only work **inside Claude Code**, one child at a time.
 
-`cli-delegate` is one script + `SKILL.md`. It is **not** a team bus (use Orca / Herdr for that).
+`cli-delegate` is one script + `SKILL.md`. No task board or dependency graph (use Orca / Herdr for that).
 
 - Same `run` / `resume` from any host
-- Long jobs: host background shell. Cancel by stopping that shell.
+- Named workers: `run --name <worker> --detach` survives the host, reports while it works, takes messages mid-turn (`send`), and continues its session after it finished. `watch`, `wait`, `status`, `stop` take the name
+- Long one-off jobs: host background shell. Cancel by stopping that shell.
 - `--worktree-name`: a parallel checkout of the same repo for work you will resume
 - Unified `--effort` mapped per CLI
 
@@ -129,6 +130,18 @@ node .\skills\cli-delegate\scripts\cli-delegate.mjs send --id <jobId> --mode int
 `--worktree-name ui` is a persistent parallel checkout. Do not delete it if you will `resume`. A new `run` (not `resume`) fast-forwards a **clean** lane with no unique commits. `resume` never fast-forwards.
 
 One-shot isolation: `--worktree`. Review of the current tree: `--read-only`, no `--worktree`.
+
+### Named workers
+
+```bash
+D=skills/cli-delegate/scripts/cli-delegate.mjs
+node "$D" run --cli codex --name app-login --detach --cwd <worktree> --prompt-file <brief.md>
+node "$D" watch 'app-*'
+node "$D" send --id app-login --mode now --prompt "Keep the old column."
+node "$D" stop app-login
+```
+
+Details, effort levels and accounts: [references/workers.md](./skills/cli-delegate/references/workers.md).
 
 ### List recent sessions and resume
 

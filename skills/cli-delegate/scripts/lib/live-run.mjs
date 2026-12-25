@@ -9,6 +9,7 @@ import { attachCodex, codexLiveArgs } from "./live-codex.mjs"
 import { attachGrok, grokLiveArgs } from "./live-grok.mjs"
 import { listNativeSessions } from "./sessions.mjs"
 import { killProcessTree, planSpawn, readExtendUntil, runProcess } from "./spawn.mjs"
+import { stopRequested } from "./workers.mjs"
 
 /** Same cadence as the extend deadline poll in runProcess. */
 const POLL_MS = 250
@@ -23,9 +24,9 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function childEnv(cli, env) {
-  if (cli !== "claude") return env
-  const next = { ...env }
+function childEnv(cli, env, jobId) {
+  const next = { ...env, CLI_DELEGATE_JOB: jobId }
+  if (cli !== "claude") return next
   // Claude refuses a nested -p session while these are set. The host gate
   // already decided nesting is allowed before we spawn.
   delete next.CLAUDECODE
@@ -127,16 +128,20 @@ async function takeInbox(jobId, env, ctx) {
   return accepted
 }
 
-function pushTurn(turns, trigger, status, result) {
-  turns.push({
+function pushTurn(turns, trigger, status, result, error) {
+  const turn = {
     index: turns.length,
     trigger,
     status,
     result: result == null ? "" : String(result),
-  })
+  }
+  if (error) turn.error = String(error)
+  turns.push(turn)
+  return turn
 }
 
-function jobStatus(turns, timedOut) {
+function jobStatus(turns, timedOut, stopped) {
+  if (stopped) return "stopped"
   if (timedOut) return "partial"
   const last = turns[turns.length - 1]
   if (!last || last.status === "error") return "error"
@@ -146,6 +151,7 @@ function jobStatus(turns, timedOut) {
 function exitCodeFor(status, childCode) {
   if (status === "success") return 0
   if (status === "partial") return 124
+  if (status === "stopped") return 130
   return childCode && childCode !== 0 ? childCode : 1
 }
 
@@ -166,11 +172,14 @@ export async function runLiveJob(spec) {
     extendPath,
     onSpawn,
     onSession,
+    onActivity = () => {},
+    onTurnStart = () => {},
+    onTurn = () => {},
   } = spec
   const { model, effort } = withCliDefaults(cli, spec.model, spec.effort)
   const mappedEffort = effortForCli(cli, effort)
   const sessionHint = cli === "claude" && !resumeId && !continueLast ? crypto.randomUUID() : null
-  const childEnvVars = childEnv(cli, env)
+  const childEnvVars = childEnv(cli, env, jobId)
   const turns = []
   const messages = []
   const later = []
@@ -182,6 +191,7 @@ export async function runLiveJob(spec) {
   let exited = null
   let generation = 0
   let timedOut = false
+  let stopped = false
   let failedOpen = null
   let replacing = false
   let knownSession = sessionHint
@@ -222,13 +232,14 @@ export async function runLiveJob(spec) {
   function bindDriver(nextChild, nextResumeId) {
     if (cli === "claude") return attachClaude(nextChild, { sessionId: nextResumeId || sessionHint })
     if (cli === "codex") {
-      return attachCodex(nextChild, { write, cwd, model, effort: mappedEffort, resumeId: nextResumeId })
+      return attachCodex(nextChild, { write, cwd, model, effort: mappedEffort, resumeId: nextResumeId, onSay: onActivity })
     }
     if (cli === "agy") return attachAgy(nextChild)
     return attachGrok(nextChild, { write, cwd, resumeId: nextResumeId })
   }
 
   function watchChild(nextChild) {
+    nextChild.stdout?.on("data", () => onActivity())
     nextChild.stderr?.setEncoding("utf8")
     nextChild.stderr?.on("data", (chunk) => {
       if (stderr.length < 8000) stderr += chunk
@@ -270,6 +281,7 @@ export async function runLiveJob(spec) {
       markDone = resolve
     })
     const entry = { trigger, done }
+    onTurnStart()
     inflight.push(entry)
     let turnPromise
     try {
@@ -284,13 +296,13 @@ export async function runLiveJob(spec) {
         const index = inflight.indexOf(entry)
         if (index >= 0) inflight.splice(index, 1)
         if (token !== generation) return
-        pushTurn(turns, trigger, timedOut ? "partial" : turn.status, turn.result)
+        onTurn(pushTurn(turns, trigger, timedOut ? "partial" : turn.status, turn.result, turn.error), inflight.length > 0)
       },
       (error) => {
         const index = inflight.indexOf(entry)
         if (index >= 0) inflight.splice(index, 1)
         if (token !== generation) return
-        pushTurn(turns, trigger, timedOut ? "partial" : "error", "")
+        onTurn(pushTurn(turns, trigger, timedOut ? "partial" : "error", "", error.message), inflight.length > 0)
         failedOpen = failedOpen || error
       }
     ).finally(markDone)
@@ -324,8 +336,9 @@ export async function runLiveJob(spec) {
 
   while (!failedOpen) {
     deadline = refreshDeadline()
-    if (Date.now() >= deadline) {
-      timedOut = true
+    stopped = stopRequested(jobId, env)
+    if (stopped || Date.now() >= deadline) {
+      timedOut = !stopped
       if (inflight.length) {
         const trigger = inflight[0].trigger
         const before = turns.length
@@ -338,7 +351,7 @@ export async function runLiveJob(spec) {
         if (turns.length === before) {
           generation += 1
           inflight.length = 0
-          pushTurn(turns, trigger, "partial", "")
+          pushTurn(turns, trigger, stopped ? "interrupted" : "partial", "")
         }
       }
       break
@@ -416,7 +429,7 @@ export async function runLiveJob(spec) {
   const last = turns[turns.length - 1]
   if (timedOut && !turns.length) pushTurn(turns, "initial", "partial", "")
 
-  const status = failedOpen && !turns.length ? "error" : jobStatus(turns, timedOut)
+  const status = failedOpen && !turns.length ? "error" : jobStatus(turns, timedOut, stopped)
   const result = last?.result || ""
   return {
     status,
@@ -428,9 +441,11 @@ export async function runLiveJob(spec) {
     error:
       status === "success"
         ? undefined
-        : timedOut
-          ? "timeout"
-          : (failedOpen && failedOpen.message) || stderr.trim() || "live run failed",
+        : stopped
+          ? "stopped"
+          : timedOut
+            ? "timeout"
+            : (failedOpen && failedOpen.message) || last?.error || stderr.trim() || "live run failed",
   }
 }
 
@@ -455,6 +470,8 @@ export async function runOneshotJob(spec) {
     extendPath,
     onSpawn,
     onSession,
+    onTurnStart = () => {},
+    onTurn = () => {},
   } = spec
 
   const turns = []
@@ -463,6 +480,7 @@ export async function runOneshotJob(spec) {
   const urgent = []
   let sessionId = null
   let timedOut = false
+  let stopped = false
   let nextPrompt = prompt
   let nextTrigger = "initial"
   let nextResume = resumeId || null
@@ -502,17 +520,22 @@ export async function runOneshotJob(spec) {
       break
     }
     const trigger = nextTrigger
+    onTurnStart()
     let killForInterrupt = false
     let spawned
     try {
       spawned = await runProcess(binary, invocation.args, {
         cwd,
-        env,
+        env: childEnv(null, env, jobId),
         input: invocation.input,
         extendPath,
         deadlineAt: deadline,
         onSpawn,
         onTick() {
+          if (stopRequested(jobId, env)) {
+            stopped = true
+            return "kill"
+          }
           let kill = false
           for (const message of listPending(jobId, env)) {
             const outcome =
@@ -565,11 +588,11 @@ export async function runOneshotJob(spec) {
       pushTurn(turns, trigger, "partial", interpreted.result)
       break
     }
-    if (killForInterrupt) pushTurn(turns, trigger, "interrupted", interpreted.result)
-    else if (spawned.exitCode === 0 && !interpreted.failed) {
-      pushTurn(turns, trigger, "completed", interpreted.result)
-    }
-    else pushTurn(turns, trigger, "error", interpreted.result)
+    const ended = killForInterrupt || stopped
+      ? "interrupted"
+      : spawned.exitCode === 0 && !interpreted.failed ? "completed" : "error"
+    onTurn(pushTurn(turns, trigger, ended, interpreted.result), false)
+    if (stopped) break
 
     const idle = await takeInbox(jobId, env, {
       live: false,
@@ -592,7 +615,7 @@ export async function runOneshotJob(spec) {
   }
 
   const last = turns[turns.length - 1]
-  const status = jobStatus(turns, timedOut)
+  const status = jobStatus(turns, timedOut, stopped)
   return {
     status,
     exitCode: exitCodeFor(status, lastCode),
@@ -600,6 +623,10 @@ export async function runOneshotJob(spec) {
     sessionId,
     turns,
     messages,
-    error: status === "success" ? undefined : timedOut ? "timeout" : lastStderr.trim() || `exit ${lastCode}`,
+    error:
+      status === "success" ? undefined
+        : stopped ? "stopped"
+          : timedOut ? "timeout"
+            : lastStderr.trim() || `exit ${lastCode}`,
   }
 }

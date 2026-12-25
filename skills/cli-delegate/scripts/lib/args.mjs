@@ -5,6 +5,7 @@ import process from "node:process"
 import { looksLikeSettingsPath } from "./config.mjs"
 import { win32FromHostPath } from "./paths.mjs"
 import { DEFAULT_TIMEOUT_MS } from "./spawn.mjs"
+import { isWorkerName } from "./workers.mjs"
 
 export class ArgError extends Error {}
 
@@ -61,7 +62,15 @@ export function parseArgv(argv) {
       options.worktree = true
     }
     else if (token === "--max-chars") options.maxChars = Number(next())
-    else if (token === "--timeout") options.timeoutMs = Number(next())
+    else if (token === "--timeout") {
+      options.timeoutMs = Number(next())
+      options.timeoutGiven = true
+    }
+    else if (token === "--name") options.name = next()
+    else if (token === "--account") options.account = next()
+    else if (token === "--job-id") options.jobId = next()
+    else if (token === "--detach") options.detach = true
+    else if (token === "--no-note") options.noNote = true
     else if (token === "--limit") options.limit = Number(next())
     else if (token === "--resume-last" || token === "--last") options.continueLast = true
     else if (token === "--fresh") options.fresh = true
@@ -85,6 +94,12 @@ export function parseArgv(argv) {
   }
   if ([Boolean(options.resumeId), Boolean(options.continueLast), Boolean(options.fresh)].filter(Boolean).length > 1) {
     throw new ArgError("Use only one of --resume/--id, --last/--resume-last, or --fresh.")
+  }
+  if (options.name !== undefined && !isWorkerName(options.name)) {
+    throw new ArgError("--name takes letters, digits, dot, _ or -, up to 64, and does not start with run-.")
+  }
+  if (options.timeoutGiven && !(options.timeoutMs > 0)) {
+    throw new ArgError("--timeout must be a positive number of milliseconds.")
   }
   options.cwd = path.resolve(win32FromHostPath(options.cwd || process.cwd()))
   if (options.settings && looksLikeSettingsPath(options.settings)) {

@@ -37,7 +37,15 @@ function approvalResult(method, params, write) {
   return { decision: "accept" }
 }
 
-export function attachCodex(child, { write, cwd, model, effort, resumeId } = {}) {
+/** The vendor's own reason, with its short code: "usageLimitExceeded: …". */
+function turnError(error) {
+  if (!error?.message) return undefined
+  const info = error.codexErrorInfo
+  const code = typeof info === "string" ? info : info && typeof info === "object" ? Object.keys(info)[0] : null
+  return code && code !== "other" ? `${code}: ${error.message}` : error.message
+}
+
+export function attachCodex(child, { write, cwd, model, effort, resumeId, onSay } = {}) {
   let nextId = 1
   const pending = new Map()
   let threadId = resumeId || null
@@ -63,18 +71,26 @@ export function attachCodex(child, { write, cwd, model, effort, resumeId } = {})
     writeJsonLine(child.stdin, { jsonrpc: "2.0", method, params })
   }
 
-  function finish(status, result) {
+  function say(text) {
+    try {
+      onSay?.(text)
+    } catch {
+      // bookkeeping must not end the turn
+    }
+  }
+
+  function finish(status, result, error) {
     const done = active
     active = null
     turnRunning = false
     turnId = null
-    if (done) done({ status, result: result || "" })
+    if (done) done({ status, result: result || "", ...(error && { error }) })
   }
 
   function failAll(message) {
     for (const resolve of pending.values()) resolve({ error: { message } })
     pending.clear()
-    if (turnRunning) finish("error", message)
+    if (turnRunning) finish("error", agentText, message)
   }
   child.on("error", () => failAll("spawn failed"))
   child.on("close", () => failAll("child exited"))
@@ -103,13 +119,20 @@ export function attachCodex(child, { write, cwd, model, effort, resumeId } = {})
       return
     }
     if (method === "item/completed" && params.item?.type === "agentMessage") {
-      if (typeof params.item.text === "string") agentText = params.item.text
+      if (typeof params.item.text === "string") {
+        agentText = params.item.text
+        say(agentText)
+      }
+      return
+    }
+    if (method === "error") {
+      if (params.willRetry) say(`retrying: ${turnError(params.error) || "unknown error"}`)
       return
     }
     if (method === "turn/completed") {
       const raw = String(params.turn?.status || "completed").toLowerCase()
       const status = raw === "interrupted" ? "interrupted" : raw === "completed" ? "completed" : "error"
-      finish(status, agentText)
+      finish(status, agentText, status === "error" ? turnError(params.turn?.error) || raw : undefined)
     }
   })
 
@@ -172,9 +195,9 @@ export function attachCodex(child, { write, cwd, model, effort, resumeId } = {})
       request("turn/start", params).then((response) => {
         const id = response.result?.turn?.id
         if (id) turnId = id
-        if (response.error && turnRunning) finish("error", response.error.message || "")
+        if (response.error && turnRunning) finish("error", agentText, response.error.message || "turn/start failed")
       }).catch((error) => {
-        if (turnRunning) finish("error", error.message)
+        if (turnRunning) finish("error", agentText, error.message)
       })
       return promise
     },

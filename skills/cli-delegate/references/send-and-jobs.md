@@ -18,7 +18,7 @@ Cursor and `--schema` cannot inject. `now` is accepted and run as `next`; the re
 
 agy cannot inject mid-turn. `now` is accepted as the next turn; the receipt says `fallback-next`. `next` (and that fallback) writes a user line to the open stdin. agy queues those lines and runs them in order on the same process. `interrupt` kills the process and starts another with `--conversation` and the id from the startup `init` event, then sends this text. The conversation is kept.
 
-`messages[].delivery` is `steered`, `queued`, `interrupted`, `fallback-next`, or `failed`. `status` adds `inboxPending` and `deliveries` (last 10). A finished job returns `error: "job_finished"` — use `resume`. The runner exits once, when no turn is running and the inbox is empty. `--timeout` and `extend` cover the whole job. On timeout the current turn stops, later messages stay queued, and `status` is `partial`.
+`messages[].delivery` is `steered`, `queued`, `interrupted`, `fallback-next`, or `failed`. `status` adds `inboxPending` and `deliveries` (last 10). A finished unnamed job returns `error: "job_finished"` — use `resume`. A finished **named** job goes on in its session, detached; the receipt says `status: "resumed"` and carries the new `jobId`. The runner exits once, when no turn is running and the inbox is empty. `--timeout` and `extend` cover the whole job. On timeout the current turn stops, later messages stay queued, and `status` is `partial`.
 
 The final JSON keeps the old fields. `result` is the last turn's reply. Also: `turns` (`index`, `trigger` of `initial` or a message id, `status`, `result`) and `messages` (`messageId`, `mode`, `delivery`, `at`).
 
@@ -60,7 +60,7 @@ node "/absolute/path/to/this-skill/scripts/cli-delegate.mjs" extend --id "<JOB_I
 node "/absolute/path/to/this-skill/scripts/cli-delegate.mjs" extend --id "<JOB_ID>" --timeout 600000
 ```
 
-To cancel: **stop that host background shell** (or the foreground exec). The child CLI is in the same process tree (`pwsh`/`bash` → `node` → grok/claude/cursor) and dies with it. Do not add a second stop/log layer in this script.
+To cancel: `stop <name|jobId>`. It ends the current turn first, so the session stays usable, and the job ends as `stopped` (exit 130). Stopping the host background shell also works for a run that is not detached: the child is in the same process tree and dies with it.
 
 ## Response
 
@@ -79,6 +79,6 @@ To cancel: **stop that host background shell** (or the foreground exec). The chi
 }
 ```
 
-`status`: `success` | `partial` (timeout) | `error`. Use `result` — extracted per child CLI, last spoken message only. Wire events stay in the vendor jsonl. Keep `sessionId` from `run` and pass `--resume <sessionId>` on the next turn whenever this cwd+cli might have more than one child. Bare `resume` only auto-picks if exactly one session is discovered. `continued` is true on resume.
+`status`: `success` | `partial` (timeout) | `stopped` | `error`. On `error`, `error` holds the vendor's own reason when it gave one (`usageLimitExceeded: …`). `status` additionally shows `lost` for a job whose runner is gone without a result. Use `result` — extracted per child CLI, last spoken message only. Wire events stay in the vendor jsonl. Keep `sessionId` from `run` and pass `--resume <sessionId>` on the next turn whenever this cwd+cli might have more than one child. Bare `resume` only auto-picks if exactly one session is discovered. `continued` is true on resume.
 
 `--schema` constrains the **child CLI** (Grok/Claude tool or Codex `text.format`). It is not a retry loop inside this runner. Treat `result` as a claim; re-run tests in the host tree yourself.

@@ -4,12 +4,15 @@ Read this for user `config.json` and Claude `--settings`, host permission or pat
 
 Jobs live under `%LOCALAPPDATA%/cli-delegate` or `~/.local/share/cli-delegate` (`CLI_DELEGATE_HOME` overrides). **User config** is `config.json` in that same folder. Hand-copy `config.example.json` from this skill if you are creating it by hand. Inspect with `config`; change with `config get` / `config set`.
 
-This file is a **named directory of Claude `--settings` JSON files**. Look up the link here. Do not hunt under `~/.claude` for a path the user already named.
+This file is a **named directory of Claude `--settings` JSON files and Codex login folders**. Look up the link here. Do not hunt under `~/.claude` for a path the user already named.
 
 | Key | Meaning |
 |---|---|
 | `claude.settings` | Map of name → absolute path (`config get claude.settings`) |
 | `claude.settings.<name>` | One file. Names are yours (`cpa`, `official`, …). |
+| `codex.accounts.<name>` | One folder holding one Codex login: its `CODEX_HOME`. `run --cli codex --account <name>` uses it. |
+
+A login folder is used in place. Never copy an `auth.json` into a second folder: the vendor renews a login by replacing it, and the copy that renews second is refused. Another account needs its own `codex login` with `CODEX_HOME` set to its folder, or a folder an account manager keeps for it.
 
 When the user points at a settings file, store it once: `config set claude.settings.<name> "<ABS>"`. Next time they say that name, `config get` then `run --cli claude --settings <name>`. `--settings` with a raw path still works.
 
@@ -31,7 +34,7 @@ Default: omit `--model` and `--effort`. The child CLI uses its own default. Do n
 
 **Two exceptions:**
 - **agy**: print mode has no default model of its own, so omitting `--model` sends `gemini-4-neon-high` (Neon). Pass `--model` for any other id from `models --cli agy`.
-- **Codex**: the user's pick for delegated work. Omitting `--model` sends `gpt-6.3-astra`, omitting `--effort` sends `xhigh`. Pass either to override (e.g. `--effort high` for lighter jobs).
+- **Codex**: the user's pick for delegated work. Omitting `--model` sends `gpt-6.3-astra`, omitting `--effort` sends `xhigh`. Pass either to override; which level for what is in [workers.md](workers.md). Levels go to Codex as written, and each model lists its own in `models --cli codex`.
 
 Optional probe only: `models --cli grok|cursor|codex|agy` wraps that vendor's list command (`grok models`, `cursor-agent models`, `codex debug models` slugs, `agy models`). Claude has no list command — `models --cli claude` returns `unsupported`.
 
@@ -45,13 +48,13 @@ Do **not** peek mid-run for NDJSON; there is none in the host shell. Want tools,
 
 Need prior chat as context: put the **jsonl/transcript path** in the child prompt (or `sessions --cli` to find it). The child should Read/Grep **slices**, never slurp the whole file, never treat it as its own `--resume`. Do not convert Claude jsonl into a Grok/Codex native session. Searching “did we already fix this” is `deja`. `extract` is optional only when the raw file is unreadable event soup — write a small text file the child can Read; do not paste it into the `run` prompt.
 
-## Not a team runtime
+## Where it stops
 
-Do not turn this into Teams / mailbox / wait / fan-in. Tools like Orca and Herdr already do persistent multi-agent collaboration. This skill is **one child CLI, run or resume, then stop**. Complementary to host subagents, not a replacement for a team bus.
+Named workers cover what a host's own subagents do: start, talk, hear back, stop. There is no task board, no dependency graph and no shared memory between workers; the host plans and merges. Orca and Herdr do persistent multi-agent collaboration.
 
 ## Host notes
 
-- Two timeouts: runner `--timeout` (50 min, `extend` can add more) vs host shell (set once to the ceiling: Grok omit/`timeout: 0`, else 10 h). Cancel by stopping the host shell.
+- Two timeouts: runner `--timeout` (50 min, `extend` can add more) vs host shell (set once to the ceiling: Grok omit/`timeout: 0`, else 10 h). A detached run has no host shell above it. Cancel with `stop`.
 - Do not assume every host will ping you when the child exits. Grok and Claude usually will; Codex often will not. Read stdout JSON if you were waiting; otherwise `status` / `show`.
 - The host does not drive a permission TUI. Write mode auto-approves; `--read-only` refuses writes. Codex write is full access (`danger-full-access` / `--dangerously-bypass-approvals-and-sandbox`; its workspace-write sandbox blocks `.git`). Claude write on the live path is `--permission-mode bypassPermissions`. Grok write passes `--always-approve`. agy write passes `--dangerously-skip-permissions` (`--mode accept-edits` would still stop on non-edit tools); `--read-only` is `--mode plan`.
 - agy has no `--cwd` flag: `--cwd` / `--worktree` land as the child's spawn directory. A live run sends the prompt on stdin (`-p=` so `-p` does not swallow the next flag). `--schema` still passes the prompt with `-p` on argv.

@@ -3,7 +3,9 @@ import os from "node:os"
 import path from "node:path"
 import { listNativeSessions } from "./sessions.mjs"
 
-const MAX_JOBS = 80
+const MAX_JOBS = 300
+const LOCK_STALE_MS = 5000
+const LOCK_WAIT_MS = 15000
 
 export function homeDir(env = process.env) {
   if (env.CLI_DELEGATE_HOME) return path.resolve(env.CLI_DELEGATE_HOME)
@@ -45,14 +47,74 @@ export function loadState(env = process.env) {
   }
 }
 
+function pause(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+}
+
+/** Readers see the old file or the new one, never half of it. */
+export function writeFileWhole(file, text) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`
+  fs.writeFileSync(tmp, text, "utf8")
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.renameSync(tmp, file)
+      return
+    } catch (error) {
+      // Windows refuses the swap for the moment another process has the file open.
+      if (attempt >= 50 || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) {
+        fs.rmSync(tmp, { force: true })
+        throw error
+      }
+      pause(10)
+    }
+  }
+}
+
 export function saveState(state, env = process.env) {
-  const dir = homeDir(env)
-  fs.mkdirSync(dir, { recursive: true })
   const next = {
     workspaces: state.workspaces ?? {},
     jobs: (state.jobs ?? []).slice(0, MAX_JOBS),
   }
-  fs.writeFileSync(statePath(env), `${JSON.stringify(next, null, 2)}\n`, "utf8")
+  writeFileWhole(statePath(env), `${JSON.stringify(next, null, 2)}\n`)
+}
+
+/**
+ * Every runner writes the same state.json. Without this, two that finish
+ * together each save the list they read, and one job is gone.
+ */
+export function withState(change, env = process.env) {
+  const lock = path.join(homeDir(env), "state.lock")
+  fs.mkdirSync(homeDir(env), { recursive: true })
+  const deadline = Date.now() + LOCK_WAIT_MS
+  for (;;) {
+    try {
+      fs.mkdirSync(lock)
+      break
+    } catch (error) {
+      if (!["EEXIST", "EPERM", "EACCES"].includes(error.code)) throw error
+      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${lock}`)
+      try {
+        // Left behind by a runner killed while holding it. The work inside takes milliseconds.
+        if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) fs.rmdirSync(lock)
+      } catch {
+        // someone else just released it
+      }
+      pause(5 + Math.random() * 15)
+    }
+  }
+  try {
+    const state = loadState(env)
+    const result = change(state)
+    saveState(state, env)
+    return result
+  } finally {
+    try {
+      fs.rmdirSync(lock)
+    } catch {
+      // already taken over as stale
+    }
+  }
 }
 
 function touchWorkspace(state, cwd, cli, patch) {
@@ -62,8 +124,7 @@ function touchWorkspace(state, cwd, cli, patch) {
   state.workspaces[key][cli] = { ...state.workspaces[key][cli], ...patch }
 }
 
-export function recordJob(job, env = process.env) {
-  const state = loadState(env)
+function putJob(state, job) {
   const stamp = job.updatedAt ?? new Date().toISOString()
   const patch = {
     lastJobId: job.id,
@@ -78,8 +139,23 @@ export function recordJob(job, env = process.env) {
     touchWorkspace(state, job.cwd, job.cli, patch)
   }
   state.jobs = [job, ...state.jobs.filter((item) => item.id !== job.id)].slice(0, MAX_JOBS)
-  saveState(state, env)
   return job
+}
+
+/** `guard(state)` runs under the same lock and may throw to refuse the write. */
+export function recordJob(job, env = process.env, guard) {
+  return withState((state) => {
+    guard?.(state)
+    return putJob(state, job)
+  }, env)
+}
+
+export function updateJob(id, patch, env = process.env) {
+  return withState((state) => {
+    const current = state.jobs.find((job) => job.id === id)
+    if (!current) return null
+    return putJob(state, { ...current, ...patch, updatedAt: new Date().toISOString() })
+  }, env)
 }
 
 export function lastSession(cli, cwd, env = process.env) {
@@ -271,11 +347,7 @@ export function writeJobResult(id, text, env = process.env) {
 }
 
 export function writeJobExtend(id, until, env = process.env) {
-  const file = jobExtendPath(id, env)
-  fs.mkdirSync(jobsDir(env), { recursive: true })
-  const tmp = `${file}.${process.pid}.tmp`
-  fs.writeFileSync(tmp, `${JSON.stringify({ until: Number(until) })}\n`, "utf8")
-  fs.renameSync(tmp, file)
+  writeFileWhole(jobExtendPath(id, env), `${JSON.stringify({ until: Number(until) })}\n`)
 }
 
 export function readJobExtend(id, env = process.env) {

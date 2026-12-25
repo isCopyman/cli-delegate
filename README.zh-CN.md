@@ -13,12 +13,13 @@ English: [README.md](./README.md)
 
 官方桥（Grok 的 Claude 插件、Cursor-in-Claude 插件）只在 Claude Code 里好用，而且一家对一家。各家 CLI 自己早就有 resume（`grok -r`、`claude -r`、`cursor-agent --resume`、`codex exec resume`），缺的是一层**宿主无关**的封装。
 
-`cli-delegate` 就是那一层：一个脚本 + `SKILL.md`。不是 Teams / 总线（Orca、Herdr 已经做那种事）。
+`cli-delegate` 就是那一层：一个脚本 + `SKILL.md`。不做任务板和依赖图（Orca、Herdr 已经做那种事）。
 
 - 任意宿主同一套 `run` / `resume`
-- 长任务：把 `run` 丢进宿主自己的 background shell；停就停那条 shell
+- 有名字的助手：`run --name <名字> --detach` 不随宿主退出，干活途中会汇报，能插话（`send`），做完了还能接着聊；`watch`、`wait`、`status`、`stop` 都认名字
+- 一次性的长任务：把 `run` 丢进宿主自己的 background shell；停就停那条 shell
 - `--worktree-name`：同一仓库的并行工作目录，给要续跑的活
-- 统一 `--effort`
+- 统一 `--effort`，按各家的档位映射
 
 ## 要求
 
@@ -132,11 +133,23 @@ node .\skills\cli-delegate\scripts\cli-delegate.mjs send --id <jobId> --mode nex
 node .\skills\cli-delegate\scripts\cli-delegate.mjs send --id <jobId> --mode interrupt --prompt "stop and do this instead"
 ```
 
-`now` 插进当前回合。`next` 等这一轮结束再开一轮。`interrupt` 打断当前回合，并用这条消息开新一轮。Cursor 和 `--schema` 没有插话：`now` 会当成 `next` 排队，回执里的 `delivery` 是 `fallback-next`。agy 也不能中途插入：`now` 同样是 `fallback-next`，和 `next` 一样把一行 user 写进还开着的 stdin，由 agy 自己排队、在同一进程里跑下一轮。agy 的 `interrupt` 会杀掉进程，再用 init 事件里的会话 ID 走 `--conversation` 续上并发送这条消息，对话还在。`send` 立刻返回 `{status:"accepted", messageId}`，不等投递。任务已经结束则返回 `job_finished`，用 `resume`。`status` 会带 `inboxPending` 和最近的 `deliveries`。最终 JSON 在原字段外增加 `turns` 和 `messages`；`result` 仍是最后一轮的回复。`--timeout` / `extend` 覆盖整次任务的所有回合。
+`now` 插进当前回合。`next` 等这一轮结束再开一轮。`interrupt` 打断当前回合，并用这条消息开新一轮。Cursor 和 `--schema` 没有插话：`now` 会当成 `next` 排队，回执里的 `delivery` 是 `fallback-next`。agy 也不能中途插入：`now` 同样是 `fallback-next`，和 `next` 一样把一行 user 写进还开着的 stdin，由 agy 自己排队、在同一进程里跑下一轮。agy 的 `interrupt` 会杀掉进程，再用 init 事件里的会话 ID 走 `--conversation` 续上并发送这条消息，对话还在。`send` 立刻返回 `{status:"accepted", messageId}`，不等投递。没起名字的任务已经结束则返回 `job_finished`，用 `resume`；有名字的直接在原会话里接着跑。`status` 会带 `inboxPending` 和最近的 `deliveries`。最终 JSON 在原字段外增加 `turns` 和 `messages`；`result` 仍是最后一轮的回复。`--timeout` / `extend` 覆盖整次任务的所有回合。
 
 `--worktree-name ui` 是持久并行环境（同一仓库另一份文件）。还要续跑就不要删这个目录。干净且没有独有 commit 时，新的 `run` 会快进对齐当前 checkout；`resume` 不会快进。
 
 一次性隔离、不打算 resume：用 `--worktree`（每次新文件夹）。只读看当前树：`--read-only`，不要 `--worktree`。
+
+### 有名字的助手
+
+```powershell
+$D = ".\skills\cli-delegate\scripts\cli-delegate.mjs"
+node $D run --cli codex --name app-login --detach --cwd <工作目录> --prompt-file <任务书.md>
+node $D watch 'app-*'
+node $D send --id app-login --mode now --prompt "旧的那一列要留着"
+node $D stop app-login
+```
+
+怎么写任务书、思考强度怎么选、换账号：[references/workers.md](./skills/cli-delegate/references/workers.md)。
 
 ### 查看最近会话与续跑
 

@@ -3,9 +3,13 @@
   "_keys": {
     "claude.settings": "Map of name → absolute JSON path.",
     "claude.settings.cpa": "Example name. config set claude.settings.cpa C:/Users/YOU/.claude/settings_CPA.json then run --settings cpa",
-    "claude.settings.official": "Example name. config set claude.settings.official C:/Users/YOU/.claude/settings.json then run --settings official"
+    "claude.settings.official": "Example name. config set claude.settings.official C:/Users/YOU/.claude/settings.json then run --settings official",
+    "codex.accounts": "Map of name → folder that holds one Codex login (its CODEX_HOME). Then run --account <name>. The folder is used in place, never copied."
   },
   "claude": {
     "settings": {}
+  },
+  "codex": {
+    "accounts": {}
   }
 }

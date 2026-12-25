@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { PassThrough } from "node:stream"
-import { test } from "node:test"
+import { describe, it } from "node:test"
 
 import { attachAgy, agyLiveArgs } from "../skills/cli-delegate/scripts/lib/live-agy.mjs"
 import { AGY_READ_ONLY_SETTINGS } from "../skills/cli-delegate/scripts/lib/backends.mjs"
@@ -17,6 +17,11 @@ const runner = path.resolve("skills/cli-delegate/scripts/cli-delegate.mjs")
 const shims = path.resolve("tests/fixtures/shims")
 const LIVE = ["claude", "codex", "grok", "agy"]
 const STEER = ["claude", "codex", "grok"]
+
+// Every case has its own home and its own fake, and mostly waits. One after
+// the other they take a minute and a half.
+const cases = []
+const test = (...args) => cases.push(args)
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -114,19 +119,15 @@ function parseOut(result) {
   }
 }
 
-function call(args, env) {
-  const result = spawnSync(process.execPath, [runner, ...args], {
-    env,
-    encoding: "utf8",
-    windowsHide: true,
-  })
+async function call(args, env) {
+  const { code, out, err } = await start(args, env).done
   let json = null
   try {
-    json = JSON.parse(result.stdout)
+    json = JSON.parse(out)
   } catch {
     json = null
   }
-  return { code: result.status, stdout: result.stdout, stderr: result.stderr, json }
+  return { code, stdout: out, stderr: err, json }
 }
 
 function runArgs(cli, cwd, prompt, options = {}) {
@@ -362,10 +363,10 @@ test("status reports a pending inbox message", async () => {
       },
       env
     )
-    const sent = call(["send", "--id", "run-pending", "--mode", "next", "--prompt", "HELLO"], env)
+    const sent = await call(["send", "--id", "run-pending", "--mode", "next", "--prompt", "HELLO"], env)
     assert.equal(sent.code, 0, sent.stderr || sent.stdout)
     assert.equal(sent.json.status, "accepted")
-    const snap = call(["status", "--cwd", cwd], env)
+    const snap = await call(["status", "--cwd", cwd], env)
     assert.equal(snap.code, 0, snap.stderr || snap.stdout)
     const row = snap.json.jobs.find((job) => job.id === "run-pending")
     assert.equal(row.inboxPending, 1)
@@ -381,7 +382,7 @@ for (const cli of STEER) {
       try {
         await waitHolding(proc, env.FAKE_STATE_FILE)
         const job = await waitJob(home, proc)
-        const sent = call(["send", "--id", job.id, "--mode", "now", "--prompt", "BETA"], env)
+        const sent = await call(["send", "--id", job.id, "--mode", "now", "--prompt", "BETA"], env)
         assert.equal(sent.code, 0, sent.stderr || sent.stdout)
         assert.equal(sent.json.status, "accepted")
         const result = await proc.done
@@ -412,7 +413,7 @@ for (const cli of LIVE) {
       try {
         await waitHolding(proc, env.FAKE_STATE_FILE)
         const job = await waitJob(home, proc)
-        const sent = call(["send", "--id", job.id, "--mode", "next", "--prompt", "BETA"], env)
+        const sent = await call(["send", "--id", job.id, "--mode", "next", "--prompt", "BETA"], env)
         assert.equal(sent.code, 0, sent.stderr || sent.stdout)
         const result = await proc.done
         assert.equal(result.code, 0, `${result.err}\n${result.out}\n${stateText(env.FAKE_STATE_FILE)}`)
@@ -428,7 +429,7 @@ for (const cli of LIVE) {
         assert.equal(payload.messages[0].mode, "next")
         assert.equal(countLines(env.FAKE_STATE_FILE, "boot live"), 1)
         if (cli === "agy") assert.match(payload.turns[1].result, /resumed=no/)
-        const snap = call(["status", "--cwd", cwd], env)
+        const snap = await call(["status", "--cwd", cwd], env)
         const row = snap.json.jobs.find((item) => item.id === payload.jobId)
         assert.equal(row.inboxPending, 0)
         assert.equal(row.deliveries.length, 1)
@@ -447,7 +448,7 @@ for (const cli of LIVE) {
       try {
         await waitHolding(proc, env.FAKE_STATE_FILE)
         const job = await waitJob(home, proc)
-        const sent = call(["send", "--id", job.id, "--mode", "interrupt", "--prompt", "BETA"], env)
+        const sent = await call(["send", "--id", job.id, "--mode", "interrupt", "--prompt", "BETA"], env)
         assert.equal(sent.code, 0, sent.stderr || sent.stdout)
         const result = await proc.done
         assert.equal(result.code, 0, `${result.err}\n${result.out}\n${stateText(env.FAKE_STATE_FILE)}`)
@@ -481,7 +482,7 @@ for (const cli of LIVE) {
       try {
         await waitHolding(proc, env.FAKE_STATE_FILE)
         const job = await waitJob(home, proc)
-        const sent = call(["send", "--id", job.id, "--mode", "next", "--prompt", "[[HOLD:1500]] BETA"], env)
+        const sent = await call(["send", "--id", job.id, "--mode", "next", "--prompt", "[[HOLD:1500]] BETA"], env)
         assert.equal(sent.code, 0, sent.stderr || sent.stdout)
         await waitCount(proc, env.FAKE_STATE_FILE, "turn-end", 1)
         await sleep(400)
@@ -508,7 +509,7 @@ for (const cli of LIVE) {
       try {
         await waitHolding(proc, env.FAKE_STATE_FILE)
         const job = await waitJob(home, proc)
-        const sent = call(["send", "--id", job.id, "--mode", "next", "--prompt", "[[HOLD:30000]] BETA"], env)
+        const sent = await call(["send", "--id", job.id, "--mode", "next", "--prompt", "[[HOLD:30000]] BETA"], env)
         assert.equal(sent.code, 0, sent.stderr || sent.stdout)
         const result = await proc.done
         assert.equal(result.code, 124, `${result.err}\n${result.out}\n${stateText(env.FAKE_STATE_FILE)}`)
@@ -533,7 +534,7 @@ for (const cli of LIVE) {
       try {
         await waitHolding(proc, env.FAKE_STATE_FILE)
         const job = await waitJob(home, proc)
-        const ext = call(["extend", "--id", job.id, "--timeout", "20000"], env)
+        const ext = await call(["extend", "--id", job.id, "--timeout", "20000"], env)
         assert.equal(ext.code, 0, ext.stderr || ext.stdout)
         const result = await proc.done
         assert.equal(result.code, 0, `${result.err}\n${result.out}\n${stateText(env.FAKE_STATE_FILE)}`)
@@ -583,7 +584,7 @@ for (const cli of LIVE) {
           assert.equal(payload.sessionId, "agy-conv-1")
           assert.equal(countLines(env.FAKE_STATE_FILE, "empty-p"), 1)
         }
-        const sent = call(["send", "--id", payload.jobId, "--mode", "now", "--prompt", "LATE"], env)
+        const sent = await call(["send", "--id", payload.jobId, "--mode", "now", "--prompt", "LATE"], env)
         assert.equal(sent.code, 1)
         assert.equal(sent.json.error, "job_finished")
         assert.match(sent.json.hint, /resume/)
@@ -658,7 +659,7 @@ function oneshotModes(cli, label, extraArgs, { resumesAfterInterrupt = true } = 
       try {
         await waitHolding(proc, env.FAKE_STATE_FILE)
         const job = await waitJob(home, proc)
-        const sent = call(["send", "--id", job.id, "--mode", "now", "--prompt", "BETA"], env)
+        const sent = await call(["send", "--id", job.id, "--mode", "now", "--prompt", "BETA"], env)
         assert.equal(sent.code, 0, sent.stderr || sent.stdout)
         const result = await proc.done
         assert.equal(result.code, 0, `${result.err}\n${result.out}\n${stateText(env.FAKE_STATE_FILE)}`)
@@ -687,7 +688,7 @@ function oneshotModes(cli, label, extraArgs, { resumesAfterInterrupt = true } = 
       try {
         await waitHolding(nextProc, env.FAKE_STATE_FILE)
         const job = await waitJob(home, nextProc)
-        const sent = call(["send", "--id", job.id, "--mode", "next", "--prompt", "BETA"], env)
+        const sent = await call(["send", "--id", job.id, "--mode", "next", "--prompt", "BETA"], env)
         assert.equal(sent.code, 0, sent.stderr || sent.stdout)
         const result = await nextProc.done
         assert.equal(result.code, 0, `${result.err}\n${result.out}`)
@@ -706,7 +707,7 @@ function oneshotModes(cli, label, extraArgs, { resumesAfterInterrupt = true } = 
       try {
         await waitHolding(proc, env.FAKE_STATE_FILE)
         const job = await waitJob(home, proc)
-        const sent = call(["send", "--id", job.id, "--mode", "interrupt", "--prompt", "GAMMA"], env)
+        const sent = await call(["send", "--id", job.id, "--mode", "interrupt", "--prompt", "GAMMA"], env)
         assert.equal(sent.code, 0, sent.stderr || sent.stdout)
         const result = await proc.done
         assert.equal(result.code, 0, `${result.err}\n${result.out}\n${stateText(env.FAKE_STATE_FILE)}`)
@@ -789,7 +790,7 @@ test("agy now is the next turn on the same process", { timeout: 25000 }, async (
     try {
       await waitHolding(proc, env.FAKE_STATE_FILE)
       const job = await waitJob(home, proc)
-      const sent = call(["send", "--id", job.id, "--mode", "now", "--prompt", "BETA"], env)
+      const sent = await call(["send", "--id", job.id, "--mode", "now", "--prompt", "BETA"], env)
       assert.equal(sent.code, 0, sent.stderr || sent.stdout)
       const result = await proc.done
       assert.equal(result.code, 0, `${result.err}\n${result.out}\n${stateText(env.FAKE_STATE_FILE)}`)
@@ -868,4 +869,8 @@ oneshotModes("claude", "claude --schema", (home) => {
   const schema = path.join(home, "schema.json")
   fs.writeFileSync(schema, '{"type":"object","properties":{"ok":{"type":"boolean"}}}\n')
   return { schema }
+})
+
+describe("live", { concurrency: 16 }, () => {
+  for (const args of cases) it(...args)
 })

@@ -1,16 +1,17 @@
 ---
 name: cli-delegate
-description: Spawn grok, cursor-agent, claude, codex, or agy (Antigravity) as a child CLI. Use to delegate to another coding CLI, list recent sessions, resume or continue previous work, or run a second opinion without a fresh chat.
+description: Spawn grok, cursor-agent, claude, codex, or agy (Antigravity) as a child CLI. Use to delegate to another coding CLI, run several named workers in the background and talk to them while they work, list recent sessions, resume or continue previous work, or run a second opinion without a fresh chat.
 ---
 
 # CLI Delegate
 
-Delegation is two modes. Same script, same JSON stdout. Pick the mode; do not invent a third.
+Three ways to use it. Same script, same JSON stdout.
 
 | Mode | Command | When |
 |---|---|---|
 | Fire-and-forget | `run` | New child thread. One prompt, take `result`, stop. |
 | Continue | `resume` | Same cwd+cli thread. Follow-ups, multi-turn, "keep going". |
+| Worker | `run --name <worker> --detach` | Longer or parallel work. Returns at once, survives this host, reports while it works, is addressed by name. |
 
 `run` still records the session. Later `resume` can pick it up. That does not make `run` a continuing turn — only `resume` (or `run --resume` / `--resume-last`) continues.
 
@@ -23,6 +24,25 @@ Claude, Codex, Grok, and agy `run` / `resume` keep one child process open and ca
 This skill is for **host agents** (Claude Code, Codex, Grok, Cursor), not a human CLI.
 
 The runner is `scripts/cli-delegate.mjs` in the same folder as this `SKILL.md`. Call it with `node` and an **absolute path**. Parse JSON on stdout. No interactive TUI.
+
+## Workers
+
+```bash
+D="/absolute/path/to/this-skill/scripts/cli-delegate.mjs"
+node "$D" run --cli codex --name app-login --detach --cwd "<ABS_WORKTREE>" --prompt-file "<ABS_BRIEF>"
+node "$D" watch 'app-*'                    # stays open; prints reports, answers, lost workers
+node "$D" send --id app-login --mode now --prompt-file "<ABS_TEXT>"
+node "$D" status 'app-*'                   # one short row per worker
+node "$D" stop app-login
+```
+
+- Give the workers of one job a common prefix (`app-*`), so one `watch` covers them and nobody else's.
+- Start `watch` with a tool that wakes you per output line (Claude Code: `Monitor`, persistent). Without one, run `wait <name>` in a background shell; it ends when the worker does.
+- `send` also continues a worker that finished, was stopped, or was lost: same session, model, effort, account and folder.
+- The worker is told how to report. Do not put that in the brief.
+- Workers do not see each other's files unless you give them the same folder. Writing workers each get their own worktree.
+
+Everything else about them: [references/workers.md](references/workers.md).
 
 ## How to call it
 
@@ -66,6 +86,7 @@ Full object (`turns`, `messages`, `continued`, `warnings`, `worktreePath`): [ref
 
 Read a file only when that case comes up.
 
+- [references/workers.md](references/workers.md) — named workers: what a brief needs, `watch` / `wait` / `stop` / `report`, accounts, which effort level, what is lost and what is not.
 - [references/send-and-jobs.md](references/send-and-jobs.md) — `send` modes and each CLI's fallback, `turns` / `messages`, timeout / `extend`, per-host shell, cancel, and the full result JSON.
 - [references/flags.md](references/flags.md) — every flag, `resume` with no id, and how `list` picks a row.
 - [references/worktrees.md](references/worktrees.md) — parallel checkouts (`--worktree-name`), fast-forward, reattach, and cleanup.

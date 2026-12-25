@@ -1,0 +1,219 @@
+import assert from "node:assert/strict"
+import { spawn } from "node:child_process"
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+import { describe, it } from "node:test"
+import { pathToFileURL } from "node:url"
+
+import { loadState, recordJob } from "../skills/cli-delegate/scripts/lib/state.mjs"
+import { isWorkerName, matcher, writePulse } from "../skills/cli-delegate/scripts/lib/workers.mjs"
+
+const runner = path.resolve("skills/cli-delegate/scripts/cli-delegate.mjs")
+const shims = path.resolve("tests/fixtures/shims")
+const HOST_KEYS = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_CI", "CODEX_HOME", "CLI_DELEGATE_JOB"]
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function until(what, read, timeout = 15000) {
+  const start = Date.now()
+  for (;;) {
+    const value = await read()
+    if (value) return value
+    if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${what}`)
+    await sleep(40)
+  }
+}
+
+/** A home with a fake Codex that signs in from two folders. */
+async function withHome(fn) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cli-delegate-workers-"))
+  const cwd = path.join(home, "work")
+  fs.mkdirSync(cwd)
+  const env = { ...process.env, CLI_DELEGATE_HOME: home, FAKE_STATE_FILE: path.join(home, "fake.txt") }
+  for (const key of HOST_KEYS) delete env[key]
+  env.CODEX_BINARY = process.platform === "win32"
+    ? path.join(shims, "fake-codex.cmd")
+    : path.join(shims, "node_modules", "fake-codex.js")
+  env.CODEX_HOME = path.join(home, "codex-default")
+  const open = []
+  const run = (args, options = {}) => {
+    const child = spawn(process.execPath, [runner, ...args], { env, cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] })
+    let out = ""
+    let err = ""
+    child.stdout.setEncoding("utf8").on("data", (chunk) => (out += chunk))
+    child.stderr.setEncoding("utf8").on("data", (chunk) => (err += chunk))
+    const done = new Promise((resolve) => child.on("close", (code) => resolve({ code, out, err })))
+    if (options.open) {
+      open.push(child)
+      return { text: () => out, kill: () => (child.kill(), done) }
+    }
+    return done.then(({ code }) => {
+      try {
+        return { code, ...JSON.parse(out) }
+      } catch {
+        throw new Error(`not JSON (exit ${code}): ${out}\n${err}`)
+      }
+    })
+  }
+  const worker = (name, prompt, ...more) =>
+    run(["run", "--cli", "codex", "--name", name, "--detach", "--cwd", cwd, "--prompt", prompt, ...more])
+  const fake = () => (fs.existsSync(env.FAKE_STATE_FILE) ? fs.readFileSync(env.FAKE_STATE_FILE, "utf8") : "")
+  try {
+    await fn({ home, cwd, env, run, worker, fake })
+  } finally {
+    await run(["stop", "*"])
+    for (const child of open) child.kill()
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  }
+}
+
+describe("workers", { concurrency: 6 }, () => {
+  it("jobs written at the same moment are all kept", { timeout: 30000 }, () =>
+    withHome(async ({ env }) => {
+      const state = pathToFileURL(path.resolve("skills/cli-delegate/scripts/lib/state.mjs")).href
+      const code = `const { recordJob } = await import(${JSON.stringify(state)});
+        for (let i = 0; i < 10; i++) recordJob({ id: "run-" + process.argv[1] + "-" + i, cli: "codex", cwd: "." })`
+      await Promise.all(Array.from({ length: 8 }, (_, n) => new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ["--input-type=module", "-e", code, String(n)], { env, windowsHide: true, stdio: "inherit" })
+        child.on("close", (exit) => (exit ? reject(new Error(`exit ${exit}`)) : resolve()))
+      })))
+      assert.equal(new Set(loadState(env).jobs.map((job) => job.id)).size, 80)
+    }))
+
+  it("a detached worker outlives its start, and wait brings its answer", { timeout: 30000 }, () =>
+    withHome(async ({ run, worker, fake }) => {
+      const started = await worker("team-a", "[[HOLD:1500]] PING", "--effort", "persistent")
+      assert.equal(started.code, 0)
+      assert.equal(started.status, "started")
+      assert.equal(started.effort, "persistent")
+      const [row] = (await run(["status", "team-*"])).workers
+      assert.equal(row.status, "running")
+      const final = await run(["wait", "team-a"])
+      assert.equal(final.code, 0)
+      assert.equal(final.status, "success")
+      assert.equal(final.name, "team-a")
+      assert.match(final.result, /PING/)
+      // It was told how to report; the job's own title stays the brief.
+      assert.match(final.result, /report --id team-a/)
+      assert.doesNotMatch((await run(["show", "team-a"])).job.promptPreview, /report --id/)
+      assert.match(fake(), /turn effort=persistent model=gpt-6\.3-astra/)
+    }))
+
+  it("watch tells reports and results, and after a restart only what it missed", { timeout: 30000 }, () =>
+    withHome(async ({ run, worker }) => {
+      await worker("team-a", "[[HOLD]] ONE")
+      const first = run(["watch", "team-*"], { open: true })
+      await until("the start", () => first.text().includes("[team-a] started: codex gpt-6.3-astra xhigh"))
+      assert.equal((await run(["report", "--id", "team-a", "--prompt", "need a decision\nA or B"])).status, "accepted")
+      await until("the report", () => first.text().includes("[team-a] report: need a decision\nA or B"))
+      await until("the result", () => /\[team-a\] finished \(success, \d+ min\): ok \[\[HOLD\]\] ONE/.test(first.text()))
+      await sleep(300)
+      await first.kill()
+
+      await worker("team-b", "TWO")
+      await run(["wait", "team-b"])
+      const second = run(["watch", "team-*"], { open: true })
+      await until("the missed result", () => second.text().includes("[team-b] finished (success"))
+      assert.doesNotMatch(second.text(), /team-a/)
+      const shown = await run(["show", "team-a"])
+      assert.deepEqual(shown.reports.map((report) => report.text), ["need a decision\nA or B"])
+    }))
+
+  it("send reaches a running worker, and continues a finished one in its session", { timeout: 40000 }, () =>
+    withHome(async ({ home, run, worker, fake }) => {
+      const account = path.join(home, "second")
+      fs.mkdirSync(account)
+      fs.writeFileSync(path.join(account, "auth.json"), "{}")
+      await run(["config", "set", "codex.accounts.second", account])
+      const started = await worker("kept", "[[HOLD:8000]] ONE", "--account", "second", "--effort", "max")
+      await until("the turn", () => fake().includes("holding"))
+      const steered = await run(["send", "--id", "kept", "--mode", "now", "--prompt", "ALSO"])
+      assert.equal(steered.status, "accepted")
+      assert.equal(steered.jobId, started.jobId)
+      const first = await run(["wait", "kept"])
+      assert.match(first.result, /ONE[\s\S]*\|ALSO/)
+      assert.equal(first.messages[0].delivery, "steered")
+
+      const again = await run(["send", "--id", "kept", "--mode", "now", "--prompt", "MORE"])
+      assert.equal(again.status, "resumed")
+      assert.equal(again.from, started.jobId)
+      assert.notEqual(again.jobId, started.jobId)
+      const second = await run(["wait", "kept"])
+      assert.equal(second.jobId, again.jobId)
+      assert.equal(second.sessionId, first.sessionId)
+      assert.match(second.result, /^ok MORE sandbox=.* resumed=yes/)
+      const log = fake()
+      assert.equal(log.split(`home ${account}`).length, 3, log)
+      assert.equal(log.split("turn effort=max").length, 3, log)
+      assert.ok(log.includes(`job ${again.jobId}`))
+    }))
+
+  it("a name belongs to one running worker", { timeout: 30000 }, () =>
+    withHome(async ({ run, worker }) => {
+      const [one, two] = await Promise.all([worker("solo", "[[HOLD:3000]] ONE"), worker("SOLO", "[[HOLD:3000]] TWO")])
+      const taken = [one, two].find((start) => start.status !== "started")
+      assert.equal([one, two].filter((start) => start.status === "started").length, 1)
+      assert.equal(taken.code, "name_taken")
+      assert.match(taken.error, /still running/)
+      await run(["stop", "solo"])
+      assert.equal((await worker("solo", "THREE")).status, "started")
+    }))
+
+  it("stop ends a worker, and send picks it up again", { timeout: 30000 }, () =>
+    withHome(async ({ run, worker, fake }) => {
+      await worker("team-a", "[[HOLD:20000]] ONE")
+      await worker("other", "[[HOLD:20000]] TWO")
+      await until("both turns", () => fake().split("holding").length === 3)
+      const { stopped } = await run(["stop", "team-*"])
+      assert.deepEqual(stopped.map(({ name, status }) => [name, status]), [["team-a", "stopped"]])
+      const [other] = (await run(["status", "other"])).workers
+      assert.equal(other.status, "running")
+      const again = await run(["send", "--id", "team-a", "--mode", "next", "--prompt", "GO"])
+      assert.equal(again.status, "resumed")
+      assert.match((await run(["wait", "team-a"])).result, /^ok GO /)
+    }))
+
+  it("a worker whose runner died is lost, not running, and can go on", { timeout: 30000 }, () =>
+    withHome(async ({ env, cwd, run }) => {
+      const stamp = new Date().toISOString()
+      recordJob({ id: "run-dead", name: "gone", cli: "codex", cwd, sourceCwd: cwd, status: "running", sessionId: "codex-thread-1", createdAt: stamp, updatedAt: stamp }, env)
+      // Its number belongs to a living process now: this one.
+      const pulse = path.join(env.CLI_DELEGATE_HOME, "jobs", "run-dead", "pulse.json")
+      writePulse("run-dead", { pid: process.pid }, env)
+      fs.writeFileSync(pulse, JSON.stringify({ pid: process.pid, at: Date.now() - 120000 }))
+      assert.equal((await run(["status", "gone"])).workers[0].status, "lost")
+      const watching = run(["watch", "gone"], { open: true })
+      await until("the news", () => watching.text().includes("[gone] lost"))
+      assert.equal((await run(["send", "--id", "gone", "--mode", "now", "--prompt", "GO"])).status, "resumed")
+      await until("its answer", () => watching.text().includes("[gone] finished (success"))
+    }))
+
+  it("the vendor's own reason for a failed turn is passed on", { timeout: 30000 }, () =>
+    withHome(async ({ run, worker }) => {
+      await worker("poor", "[[FAIL]] ONE")
+      const final = await run(["wait", "poor"])
+      assert.equal(final.status, "error")
+      assert.equal(final.error, "usageLimitExceeded: limit reached")
+      assert.equal((await run(["status", "poor"])).workers[0].error, "usageLimitExceeded: limit reached")
+    }))
+
+  it("a start that cannot work says so at once", { timeout: 30000 }, () =>
+    withHome(async ({ home, run, worker }) => {
+      const missing = await run(["run", "--cli", "codex", "--detach", "--prompt-file", path.join(home, "none.md")])
+      assert.equal(missing.code, 1)
+      assert.match(missing.error, /Cannot read --prompt-file/)
+      assert.match((await worker("a", "x", "--account", "nobody")).error, /Unknown account 'nobody'/)
+      await run(["config", "set", "codex.accounts.empty", path.join(home, "empty")])
+      assert.match((await worker("a", "x", "--account", "empty")).error, /no login in/)
+    }))
+
+  it("names and patterns", () => {
+    assert.ok(isWorkerName("app-kept.2"))
+    for (const bad of ["", "-a", "a b", "run-1", "a/b", "*"]) assert.equal(isWorkerName(bad), false, bad)
+    assert.ok(matcher("app-*")({ id: "run-1", name: "App-kept" }))
+    assert.equal(matcher("app-*")({ id: "run-1", name: "xapp-kept" }), false)
+    assert.equal(matcher("a.b")({ id: "run-1", name: "aXb" }), false)
+    assert.ok(matcher("run-1")({ id: "run-1" }))
+  })
+})

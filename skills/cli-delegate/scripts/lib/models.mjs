@@ -163,7 +163,8 @@ export function effortHint(cli) {
   if (cli === "codex") {
     return {
       flag: '-c model_reasoning_effort="<level>"',
-      values: ["low", "medium", "high", "xhigh", "max"],
+      values: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"],
+      note: "Each model lists its own levels in `efforts`; persistent is gpt-6.3-astra only.",
     }
   }
   if (cli === "agy") {

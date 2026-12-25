@@ -133,7 +133,8 @@ export function effortForCli(cli, raw) {
     return effort
   }
   if (cli === "codex") {
-    if (effort === "max" || effort === "ultracode") return "xhigh"
+    // Which levels a model takes is the model's own list (`models --cli codex`).
+    if (effort === "ultracode") return "ultra"
     return effort
   }
   if (cli === "agy") {

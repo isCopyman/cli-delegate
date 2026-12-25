@@ -3,10 +3,13 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import process from "node:process"
+import { spawn } from "node:child_process"
+import { fileURLToPath } from "node:url"
 
 import { ArgError, loadPrompt, parseArgv } from "./lib/args.mjs"
 import {
   ConfigError,
+  accountEnv,
   applyUserConfig,
   configPath,
   exampleConfigPath,
@@ -19,6 +22,7 @@ import {
 } from "./lib/config.mjs"
 import {
   CLI_NAMES,
+  withCliDefaults,
   defaultTimeoutMs,
   missingBinaryHint,
   nestedHostBlocked,
@@ -26,7 +30,7 @@ import {
   probeBinary,
   resolveBinary,
 } from "./lib/backends.mjs"
-import { enqueueInbox, inboxSummary, isSendMode } from "./lib/inbox.mjs"
+import { enqueueInbox, inboxSummary, isSendMode, jobDir, withdraw } from "./lib/inbox.mjs"
 import { runLiveJob, runOneshotJob, usesLive } from "./lib/live-run.mjs"
 import { effortHint, modelListArgs, parseModelList } from "./lib/models.mjs"
 import { extractTranscript } from "./lib/extract.mjs"
@@ -47,16 +51,45 @@ import {
   readJobExtend,
   readJobResult,
   recordJob,
+  updateJob,
   writeJobExtend,
   writeJobResult,
 } from "./lib/state.mjs"
+import { waitFor, watch } from "./lib/watch.mjs"
+import {
+  NameTakenError,
+  appendEvent,
+  claimName,
+  clip,
+  findJob,
+  jobAlive,
+  jobStatusNow,
+  matchJobs,
+  readEvents,
+  readFinal,
+  requestStop,
+  workerNote,
+  workerRow,
+  writeFinal,
+  writePulse,
+} from "./lib/workers.mjs"
+
+const SCRIPT = fileURLToPath(import.meta.url)
+const PULSE_MS = 5000
+/** A detached run has no host shell above it, so only a forgotten one should hit this. */
+const DETACHED_TIMEOUT_MS = 12 * 60 * 60 * 1000
 
 const USAGE = `Usage:
   node cli-delegate.mjs run --cli <grok|cursor|claude|codex|agy> [options] <prompt>
   node cli-delegate.mjs resume --cli <grok|cursor|claude|codex|agy> [--id <session>] [prompt]
-  node cli-delegate.mjs send --id <jobId> --mode now|next|interrupt (--prompt "…" | --prompt-file <abs>)
-  node cli-delegate.mjs status [--cli <name>] [--cwd <dir>]
-  node cli-delegate.mjs show <jobId>
+  node cli-delegate.mjs run --cli codex --name <worker> --detach --cwd <dir> --prompt-file <abs>
+  node cli-delegate.mjs send --id <job|name> --mode now|next|interrupt (--prompt "…" | --prompt-file <abs>)
+  node cli-delegate.mjs report --id <name> (--prompt "…" | --prompt-file <abs>)   # called by a worker
+  node cli-delegate.mjs watch <name|pattern>...      # stays open, prints reports and results
+  node cli-delegate.mjs wait <name|pattern>... [--timeout <ms>]
+  node cli-delegate.mjs stop <name|pattern>...
+  node cli-delegate.mjs status [<name|pattern>...] [--cli <name>] [--cwd <dir>]
+  node cli-delegate.mjs show <job|name>
   node cli-delegate.mjs extend [--id <jobId>] [--timeout <ms>]
   node cli-delegate.mjs extract --file <jsonl> [--max-chars N]
   node cli-delegate.mjs list [--cli <name>] [--cwd <dir>] [--limit N]
@@ -77,15 +110,19 @@ Options for run/resume:
   --model <id>           Optional. Omit to use the child CLI default
                          (agy has no print-mode default: omitting sends gemini-4-neon-high;
                           codex: omitting sends gpt-6.3-astra, effort xhigh)
-  --effort <level>       Optional. Unified effort: low|medium|high|xhigh|max
+  --effort <level>       Optional. low|medium|high|xhigh|max; Codex also ultra|persistent
   --settings <name|file> Claude overlay. Name from config.json, or a JSON path.
                          Omit to leave Claude on its own default settings.
   --read-only            Plan/review mode, no edits
   --last, --resume-last  Most recently updated session for this cwd+cli
   --resume <id>          Continue a specific session id (required when several exist)
   --fresh                Force a new session
+  --name <worker>        Name the job. send/stop/status/watch take the name. The child is told how to
+                         report back, and send continues its session after it finished
+  --detach               Return at once. The job outlives this shell and the host
+  --account <name>       Codex login folder stored as codex.accounts.<name>
   --allow-nested         Allow spawning the same CLI as the current host
-  --timeout <ms>         Kill after this many milliseconds (default 3000000).
+  --timeout <ms>         Kill after this many milliseconds (default 3000000; detached 12 h).
                          On extend: add this many ms from now (default 3000000)
   --                     Extra argv passed through to the child CLI
 `
@@ -160,6 +197,13 @@ function prepareDelegate(options) {
     }
   }
 
+  let env
+  try {
+    env = accountEnv(cli, options.account)
+  } catch (error) {
+    fail(error.message, { cli })
+  }
+
   const sourceCwd = options.cwd
   options.sourceCwd = sourceCwd
   if (options.worktreeName) options.worktree = true
@@ -173,7 +217,7 @@ function prepareDelegate(options) {
       resumeId: options.resumeId,
       continueLast: options.continueLast,
       fresh: options.fresh,
-    })
+    }, env)
   } catch (error) {
     if (error instanceof ResumeAmbiguousError) {
       fail(error.message, {
@@ -189,6 +233,16 @@ function prepareDelegate(options) {
   const continuing = Boolean(
     resumeTarget.resumeId || resumeTarget.continueLast
   )
+
+  // Its session is stored with the login it ran on.
+  if (continuing && !options.account && resumeTarget.job?.account) {
+    options.account = resumeTarget.job.account
+    try {
+      env = accountEnv(cli, options.account)
+    } catch (error) {
+      fail(error.message, { cli })
+    }
+  }
 
   if (continuing && resumeTarget.job?.worktreePath) {
     options.worktree = true
@@ -237,6 +291,7 @@ function prepareDelegate(options) {
     cli,
     prompt,
     binary,
+    env,
     resumeId: resumeTarget.resumeId,
     continueLast: resumeTarget.continueLast,
     warnings,
@@ -244,24 +299,47 @@ function prepareDelegate(options) {
 }
 
 function touchJob(jobId, patch) {
-  const current = getJob(jobId)
-  if (!current) return
-  recordJob({
-    ...current,
-    ...patch,
-    updatedAt: new Date().toISOString(),
-  })
+  try {
+    updateJob(jobId, patch)
+  } catch {
+    // bookkeeping must not end the run
+  }
 }
 
 async function runDelegate(options) {
+  if (options.detach) return startDetached(process.argv.slice(2), options)
   const prepared = prepareDelegate(options)
-  const jobId = generateJobId()
+  const jobId = options.jobId || generateJobId()
+  const picked = withCliDefaults(prepared.cli, options.model, options.effort)
+  // The brief as given stays the job's title; the note is only for the child.
+  const prompt = options.name && !options.noNote
+    ? `${prepared.prompt}\n${workerNote(options.name, SCRIPT)}`
+    : prepared.prompt
+  const pulse = { pid: process.pid, activityAt: Date.now(), said: undefined }
+  const beat = () => {
+    try {
+      writePulse(jobId, pulse)
+    } catch {
+      // the next one is due in seconds
+    }
+  }
+  beat()
+  const facts = {
+    name: options.name || null,
+    account: options.account || null,
+    model: picked.model,
+    effort: picked.effort,
+    settings: options.settings || null,
+    readOnly: Boolean(options.readOnly),
+    extraArgs: options.extraArgs,
+  }
   const startedAt = new Date().toISOString()
   const timeoutMs = options.timeoutMs ?? defaultTimeoutMs(prepared.cli)
   const until = Date.now() + timeoutMs
   const deadline = new Date(until).toISOString()
   writeJobExtend(jobId, until)
-  recordJob({
+  const first = {
+    ...facts,
     id: jobId,
     cli: prepared.cli,
     cwd: options.cwd,
@@ -280,13 +358,34 @@ async function runDelegate(options) {
     updatedAt: startedAt,
     pid: null,
     deadline,
-  })
+  }
+  try {
+    recordJob(first, process.env, options.name ? claimName(options.name, jobId) : undefined)
+  } catch (error) {
+    if (!(error instanceof NameTakenError)) throw error
+    fail(error.message, { code: "name_taken", jobId: error.job.id })
+  }
+  const heart = setInterval(beat, PULSE_MS)
+  const event = (value) => {
+    try {
+      appendEvent(jobId, value)
+    } catch {
+      // the final result is kept apart from the events
+    }
+  }
+  event({ type: "started", cli: prepared.cli, model: picked.model, effort: picked.effort, account: options.account })
+  // The last answer comes with `finished`; one that another turn follows is told by itself.
+  let answered = null
+  const tellAnswer = () => {
+    if (answered) event({ type: "turn", status: answered.status, text: answered.result || answered.error })
+    answered = null
+  }
   const spec = {
     cli: prepared.cli,
     binary: prepared.binary,
-    prompt: prepared.prompt,
+    prompt,
     cwd: options.cwd,
-    env: process.env,
+    env: prepared.env,
     write: !options.readOnly,
     readOnly: Boolean(options.readOnly),
     resumeId: prepared.resumeId,
@@ -305,12 +404,23 @@ async function runDelegate(options) {
     onSession(sessionId) {
       touchJob(jobId, { sessionId })
     },
+    onActivity(said) {
+      pulse.activityAt = Date.now()
+      if (said) pulse.said = clip(said, 300)
+    },
+    onTurnStart: tellAnswer,
+    onTurn(turn, more) {
+      tellAnswer()
+      answered = turn
+      if (more) tellAnswer()
+    },
   }
   const outcome = usesLive(prepared.cli, options)
     ? await runLiveJob(spec)
     : await runOneshotJob(spec)
   const continued = Boolean(prepared.resumeId || prepared.continueLast)
   const job = {
+    ...facts,
     id: jobId,
     cli: prepared.cli,
     cwd: options.cwd,
@@ -330,12 +440,10 @@ async function runDelegate(options) {
     pid: getJob(jobId)?.pid ?? null,
     deadline,
   }
-  writeJobResult(jobId, outcome.result)
-  recordJob(job)
-
   const payload = {
     status: outcome.status,
     cli: prepared.cli,
+    ...(options.name && { name: options.name }),
     cwd: options.cwd,
     jobId,
     sessionId: outcome.sessionId,
@@ -350,14 +458,80 @@ async function runDelegate(options) {
   }
   if (outcome.status !== "success") {
     payload.error = clipText(outcome.error) || `exit ${outcome.exitCode}`
+    job.error = payload.error
+  }
+  clearInterval(heart)
+  // The answer goes to disk before the job counts as finished.
+  writeJobResult(jobId, outcome.result)
+  writeFinal(jobId, payload)
+  event({ type: "finished", status: outcome.status, text: outcome.result, error: payload.error })
+  try {
+    recordJob(job)
+  } catch (error) {
+    payload.warnings.push(`job record not saved: ${error.message}`)
   }
   process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`)
-  process.exit(outcome.status === "success" ? 0 : outcome.status === "partial" ? 124 : 1)
+  process.exit({ success: 0, partial: 124, stopped: 130 }[outcome.status] ?? 1)
+}
+
+/**
+ * Start the same command in a process of its own and return once it has taken
+ * the job, or with the error it ended on. Its brief has been read by then.
+ */
+async function startDetached(argv, options) {
+  const jobId = options.jobId || generateJobId()
+  const end = argv.indexOf("--")
+  const own = (end < 0 ? argv : argv.slice(0, end)).filter((token) => token !== "--detach")
+  own.push("--job-id", jobId)
+  if (!options.timeoutGiven) own.push("--timeout", String(DETACHED_TIMEOUT_MS))
+  const dir = jobDir(jobId)
+  fs.mkdirSync(dir, { recursive: true })
+  const outFile = path.join(dir, "runner.out")
+  const out = fs.openSync(outFile, "w")
+  const child = spawn(process.execPath, [SCRIPT, ...own, ...(end < 0 ? [] : argv.slice(end))], {
+    detached: true,
+    windowsHide: true,
+    stdio: ["ignore", out, out],
+  })
+  fs.closeSync(out)
+  let ended = null
+  child.on("error", (error) => (ended = { error }))
+  child.on("exit", (code) => (ended = { code }))
+  for (;;) {
+    const job = getJob(jobId)
+    if (job) {
+      child.unref()
+      return {
+        status: "started",
+        name: job.name,
+        jobId,
+        cli: job.cli,
+        model: job.model,
+        effort: job.effort,
+        account: job.account,
+        cwd: job.cwd,
+        worktreePath: job.worktreePath,
+      }
+    }
+    if (ended) {
+      const text = fs.readFileSync(outFile, "utf8")
+      try {
+        return JSON.parse(text)
+      } catch {
+        return { status: "error", error: ended.error?.message || clipText(text) || `exit ${ended.code}` }
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50))
+  }
+}
+
+function print(value) {
+  process.stdout.write(`${JSON.stringify(value, null, 2)}\n`)
 }
 
 function cmdExtend(options) {
   const id = options.resumeId || options.positional[0]
-  let job = id ? getJob(id) : null
+  let job = findJob(id)
   if (!job) {
     const cli = options.cli ? requireCli(options.cli) : null
     const running = listJobs({ cli, cwd: options.cwd, limit: 20 }).filter(
@@ -383,11 +557,7 @@ function cmdExtend(options) {
   const until = Math.max(readJobExtend(job.id) || 0, Date.now() + addMs)
   writeJobExtend(job.id, until)
   const deadline = new Date(until).toISOString()
-  recordJob({
-    ...job,
-    deadline,
-    updatedAt: new Date().toISOString(),
-  })
+  updateJob(job.id, { deadline })
   process.stdout.write(
     `${JSON.stringify(
       {
@@ -405,18 +575,12 @@ function cmdExtend(options) {
   )
 }
 
-function cmdSend(options) {
+async function cmdSend(options) {
   const id = options.resumeId || options.positional[0]
   if (!id) fail("Pass --id <jobId>.")
   if (!isSendMode(options.mode)) fail("Pass --mode now, next, or interrupt.")
-  const job = getJob(id)
+  let job = findJob(id)
   if (!job) fail(`Unknown job ${id}`)
-  if (job.status !== "running") {
-    fail("job_finished", {
-      hint: "Job has finished. Use resume.",
-      jobId: job.id,
-    })
-  }
   let prompt
   try {
     prompt = loadPrompt(options)
@@ -424,26 +588,100 @@ function cmdSend(options) {
     fail(error instanceof ArgError ? error.message : error.message)
   }
   if (!prompt) fail("A prompt is required. Pass --prompt or --prompt-file.")
-  let message
+  for (let attempt = 0; attempt < 3; attempt++) {
+    // Named: whoever holds the name now, also when that changed a moment ago.
+    if (job.name && attempt) job = findJob(job.name)
+    if (jobAlive(job)) {
+      let message
+      try {
+        message = enqueueInbox(job.id, { mode: options.mode, prompt })
+      } catch (error) {
+        fail(error.message)
+      }
+      // The runner looks four times a second. One that just finished looks no more.
+      for (let i = 0; i < 40 && jobAlive(getJob(job.id)); i++) {
+        if (!inboxSummary(job.id).ids.includes(message.messageId)) break
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+      if (jobAlive(getJob(job.id)) || !withdraw(job.id, message.messageId)) {
+        return print({ status: "accepted", messageId: message.messageId, jobId: job.id, mode: options.mode })
+      }
+    }
+    if (!job.name || !job.sessionId) {
+      fail("job_finished", { hint: "Job has finished. Use resume.", jobId: job.id })
+    }
+    const started = await continueWorker(job, prompt)
+    if (started.status === "started") return print({ ...started, status: "resumed", from: job.id })
+    if (started.code !== "name_taken") {
+      print(started)
+      process.exit(1)
+    }
+  }
+  fail("The worker kept changing while the message was sent. Check status and send again.", { jobId: job.id })
+}
+
+/** A finished worker goes on in its own session, set up the way it was. */
+function continueWorker(job, prompt) {
+  const jobId = generateJobId()
+  const promptFile = path.join(jobDir(jobId), "prompt.txt")
+  fs.mkdirSync(path.dirname(promptFile), { recursive: true })
+  fs.writeFileSync(promptFile, prompt, "utf8")
+  const argv = ["resume", "--cli", job.cli, "--resume", job.sessionId, "--cwd", job.sourceCwd || job.cwd]
+  argv.push("--name", job.name, "--no-note", "--allow-nested", "--allow-stale", "--prompt-file", promptFile)
+  for (const flag of ["model", "effort", "account", "settings"]) if (job[flag]) argv.push(`--${flag}`, job[flag])
+  if (job.readOnly) argv.push("--read-only")
+  if (job.extraArgs?.length) argv.push("--", ...job.extraArgs)
+  return startDetached(argv, { jobId })
+}
+
+/** Called by a worker while it works. */
+function cmdReport(options) {
+  const job = findJob(options.resumeId || process.env.CLI_DELEGATE_JOB)
+  if (!job) fail("Pass --id <name>.")
+  let text
   try {
-    message = enqueueInbox(job.id, { mode: options.mode, prompt })
+    text = loadPrompt(options)
   } catch (error) {
     fail(error.message)
   }
-  process.stdout.write(
-    `${JSON.stringify(
-      { status: "accepted", messageId: message.messageId, jobId: job.id, mode: options.mode },
-      null,
-      2
-    )}\n`
-  )
+  if (!text.trim()) fail("Pass --prompt or --prompt-file.")
+  appendEvent(job.id, { type: "report", text })
+  print({ status: "accepted", name: job.name, jobId: job.id })
+}
+
+function chosen(options) {
+  const patterns = [...(options.resumeId ? [options.resumeId] : []), ...options.positional]
+  if (!patterns.length) fail("Pass a worker's name, a pattern like 'team-*', or a job id.")
+  return patterns
+}
+
+async function cmdStop(options) {
+  const patterns = chosen(options)
+  const jobs = matchJobs(patterns).filter((job) => jobAlive(job))
+  for (const job of jobs) requestStop(job.id)
+  await waitFor(jobs, { timeoutMs: 15000 })
+  print({
+    status: "success",
+    stopped: jobs.map((job) => ({ name: job.name || null, jobId: job.id, status: jobStatusNow(getJob(job.id)) })),
+  })
+}
+
+async function cmdWait(options) {
+  const jobs = matchJobs(chosen(options))
+  if (!jobs.length) fail("No such job.")
+  const done = await waitFor(jobs, { timeoutMs: options.timeoutGiven ? options.timeoutMs : Infinity })
+  const rows = jobs.map((job) => readFinal(job.id) || workerRow(getJob(job.id)))
+  print(rows.length === 1 ? rows[0] : { status: done ? "success" : "running", jobs: rows })
 }
 
 function cmdStatus(options) {
+  if (options.positional.length || options.resumeId) {
+    return print({ status: "success", workers: matchJobs(chosen(options)).map((job) => workerRow(job)) })
+  }
   const cli = options.cli ? requireCli(options.cli) : null
   const jobs = listJobs({ cli, cwd: options.cwd, limit: 20 }).map((job) => {
     const summary = inboxSummary(job.id)
-    return { ...job, inboxPending: summary.pending, deliveries: summary.deliveries }
+    return { ...job, status: jobStatusNow(job), inboxPending: summary.pending, deliveries: summary.deliveries }
   })
   const last = cli ? lastSession(cli, options.cwd) : null
   process.stdout.write(
@@ -535,10 +773,15 @@ function cmdSessions(options) {
 function cmdShow(options) {
   const id = options.resumeId || options.positional[0]
   if (!id) fail("Pass a job id.")
-  const job = getJob(id)
+  const job = findJob(id)
   if (!job) fail(`Unknown job ${id}`)
-  const result = readJobResult(id)
-  process.stdout.write(`${JSON.stringify({ status: "success", job, result }, null, 2)}\n`)
+  const reports = readEvents(job.id).events.filter((event) => event.type === "report")
+  print({
+    status: "success",
+    job: { ...job, status: jobStatusNow(job) },
+    result: readJobResult(job.id),
+    ...(reports.length && { reports: reports.map(({ at, text }) => ({ at, text })) }),
+  })
 }
 
 function cmdConfig(options) {
@@ -583,7 +826,7 @@ function cmdConfig(options) {
       const config = loadConfig()
       if (!key) fail("Pass a key. Known: " + knownConfigKeys(config).join(", "))
       const raw = rest.join(" ").trim()
-      if (!raw) fail(`Pass a file path for ${key}, or null to remove that name.`)
+      if (!raw) fail(`Pass a path for ${key}, or null to remove that name.`)
       const value = setConfigValue(config, key, raw === "null" ? "" : raw)
       const file = saveConfig(config)
       const payload = { status: "success", path: file, key, value }
@@ -620,9 +863,21 @@ if (!parsed.command || parsed.help || parsed.command === "help") {
 }
 
 if (parsed.command === "run" || parsed.command === "resume") {
-  await runDelegate(parsed)
+  const started = await runDelegate(parsed)
+  if (started) {
+    print(started)
+    process.exit(started.status === "started" ? 0 : 1)
+  }
 } else if (parsed.command === "send") {
-  cmdSend(parsed)
+  await cmdSend(parsed)
+} else if (parsed.command === "report") {
+  cmdReport(parsed)
+} else if (parsed.command === "watch") {
+  await watch(chosen(parsed))
+} else if (parsed.command === "wait") {
+  await cmdWait(parsed)
+} else if (parsed.command === "stop") {
+  await cmdStop(parsed)
 } else if (parsed.command === "status") {
   cmdStatus(parsed)
 } else if (parsed.command === "which") {

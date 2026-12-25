@@ -127,9 +127,23 @@ export function commitDelivery(id, name, delivery, reason, env = process.env) {
   return next
 }
 
+/** Take a message back. False when the runner already has it. */
+export function withdraw(id, messageId, env = process.env) {
+  const row = listPending(id, env).find((item) => item.messageId === messageId)
+  if (!row) return false
+  try {
+    fs.rmSync(path.join(inboxDir(id, env), row.name))
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function inboxSummary(id, env = process.env) {
+  const pending = listPending(id, env)
   return {
-    pending: listPending(id, env).length,
+    pending: pending.length,
+    ids: pending.map((item) => item.messageId),
     deliveries: listDeliveries(id, env, 10),
   }
 }

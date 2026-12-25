@@ -229,7 +229,8 @@ test("agy without a json envelope falls back to stdout text", () => {
 test("effort maps per cli", () => {
   assert.equal(effortForCli("grok", "xhigh"), "high")
   assert.equal(effortForCli("claude", "xhigh"), "xhigh")
-  assert.equal(effortForCli("codex", "max"), "xhigh")
+  for (const level of ["max", "ultra", "persistent"]) assert.equal(effortForCli("codex", level), level)
+  assert.equal(effortForCli("codex", "ultracode"), "ultra")
   assert.equal(effortForCli("cursor", "high"), "high")
   assert.equal(effortForCli("agy", "max"), "max")
   assert.equal(effortForCli("agy", "ultracode"), "max")
