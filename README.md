@@ -136,7 +136,7 @@ One-shot isolation: `--worktree`. Review of the current tree: `--read-only`, no 
 ```bash
 D=skills/cli-delegate/scripts/cli-delegate.mjs
 node "$D" run --cli codex --name app-login --detach --cwd <worktree> --prompt-file <brief.md>
-node "$D" watch 'app-*'
+node "$D" watch --once 'app-*'   # ends with the first report or result
 node "$D" send --id app-login --mode now --prompt "Keep the old column."
 node "$D" stop app-login
 ```

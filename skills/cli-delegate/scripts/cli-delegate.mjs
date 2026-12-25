@@ -85,7 +85,7 @@ const USAGE = `Usage:
   node cli-delegate.mjs run --cli codex --name <worker> --detach --cwd <dir> --prompt-file <abs>
   node cli-delegate.mjs send --id <job|name> --mode now|next|interrupt (--prompt "…" | --prompt-file <abs>)
   node cli-delegate.mjs report --id <name> (--prompt "…" | --prompt-file <abs>)   # called by a worker
-  node cli-delegate.mjs watch <name|pattern>...      # stays open, prints reports and results
+  node cli-delegate.mjs watch [--once] <name|pattern>...   # prints reports and results; --once ends after the first news
   node cli-delegate.mjs wait <name|pattern>... [--timeout <ms>]
   node cli-delegate.mjs stop <name|pattern>...
   node cli-delegate.mjs status [<name|pattern>...] [--cli <name>] [--cwd <dir>]
@@ -873,7 +873,7 @@ if (parsed.command === "run" || parsed.command === "resume") {
 } else if (parsed.command === "report") {
   cmdReport(parsed)
 } else if (parsed.command === "watch") {
-  await watch(chosen(parsed))
+  await watch(chosen(parsed), { once: parsed.once })
 } else if (parsed.command === "wait") {
   await cmdWait(parsed)
 } else if (parsed.command === "stop") {

@@ -48,9 +48,10 @@ export function eventLine(job, event) {
 /**
  * Print what the named workers say, one block per event, until killed. Where
  * the last watch of the same names stopped is kept, so a host that was
- * restarted hears what it missed.
+ * restarted hears what it missed. `once` ends after the first news, for a
+ * host that is woken by a background command ending and starts the next one.
  */
-export async function watch(patterns, { env = process.env, write = (text) => process.stdout.write(text), until = () => false } = {}) {
+export async function watch(patterns, { env = process.env, once = false } = {}) {
   const key = crypto.createHash("sha256").update([...patterns].sort().join("\n").toLowerCase()).digest("hex").slice(0, 16)
   const file = path.join(homeDir(env), "watch", `${key}.json`)
   let places = null
@@ -62,10 +63,16 @@ export async function watch(patterns, { env = process.env, write = (text) => pro
   const firstTime = !places
   places ||= {}
   const lost = new Set()
+  let told = 0
+  const write = (text) => {
+    told ||= Date.now()
+    process.stdout.write(text)
+  }
   if (firstTime) {
     for (const job of matchJobs(patterns, env, { all: true })) if (!jobAlive(job, env)) places[job.id] = eventsEnd(job.id, env)
   }
-  while (!until()) {
+  // Two that finish together come in one go.
+  while (!(once && told && Date.now() - told > 1500)) {
     let changed = false
     const newest = new Set(matchJobs(patterns, env).map((job) => job.id))
     // Oldest first, and also the job a name had before: its last answer may still be untold.

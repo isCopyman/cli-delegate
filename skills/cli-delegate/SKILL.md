@@ -30,14 +30,14 @@ The runner is `scripts/cli-delegate.mjs` in the same folder as this `SKILL.md`. 
 ```bash
 D="/absolute/path/to/this-skill/scripts/cli-delegate.mjs"
 node "$D" run --cli codex --name app-login --detach --cwd "<ABS_WORKTREE>" --prompt-file "<ABS_BRIEF>"
-node "$D" watch 'app-*'                    # stays open; prints reports, answers, lost workers
+node "$D" watch --once 'app-*'             # waits for news, prints it, ends. Run it in the background
 node "$D" send --id app-login --mode now --prompt-file "<ABS_TEXT>"
 node "$D" status 'app-*'                   # one short row per worker
 node "$D" stop app-login
 ```
 
 - Give the workers of one job a common prefix (`app-*`), so one `watch` covers them and nobody else's.
-- Start `watch` with a tool that wakes you per output line (Claude Code: `Monitor`, persistent). Without one, run `wait <name>` in a background shell; it ends when the worker does.
+- To hear from them: `watch --once` in a background shell that wakes you when it ends (Claude Code: `Bash` with `run_in_background`). Read the news, start it again; nothing in between is lost. Do not poll `status`.
 - `send` also continues a worker that finished, was stopped, or was lost: same session, model, effort, account and folder.
 - The worker is told how to report. Do not put that in the brief.
 - Workers do not see each other's files unless you give them the same folder. Writing workers each get their own worktree.

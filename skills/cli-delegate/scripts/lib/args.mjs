@@ -70,6 +70,7 @@ export function parseArgv(argv) {
     else if (token === "--account") options.account = next()
     else if (token === "--job-id") options.jobId = next()
     else if (token === "--detach") options.detach = true
+    else if (token === "--once") options.once = true
     else if (token === "--no-note") options.noNote = true
     else if (token === "--limit") options.limit = Number(next())
     else if (token === "--resume-last" || token === "--last") options.continueLast = true

@@ -6,7 +6,7 @@ Read this before starting named workers, when choosing an effort level or an acc
 
 | Command | |
 |---|---|
-| `watch <pattern>…` | Prints one block per event until killed: `started`, `report`, `answered, goes on`, `finished`, `lost`. The place is kept per set of patterns: the next `watch` of the same names begins with what was missed. The first one leaves out workers that had already finished. |
+| `watch <pattern>…` | Prints one block per event until killed: `started`, `report`, `answered, goes on`, `finished`, `lost`. The place is kept per set of patterns: the next `watch` of the same names begins with what was missed. The first one leaves out workers that had already finished. `--once` ends after the first news. |
 | `wait <pattern>…` | Ends when all of them have ended and prints their final JSON. `--timeout <ms>` returns earlier with `status: "running"`. |
 | `status <pattern>…` | A short row each: status, minutes, `waiting` messages, `quietSeconds` since the child last did anything, `said` (its last sentence; Codex only). |
 | `show <name>` | The job, its whole last answer, and all its reports. |

@@ -46,7 +46,7 @@ async function withHome(fn) {
     const done = new Promise((resolve) => child.on("close", (code) => resolve({ code, out, err })))
     if (options.open) {
       open.push(child)
-      return { text: () => out, kill: () => (child.kill(), done) }
+      return { done, text: () => out, kill: () => (child.kill(), done) }
     }
     return done.then(({ code }) => {
       try {
@@ -116,6 +116,11 @@ describe("workers", { concurrency: 6 }, () => {
       const second = run(["watch", "team-*"], { open: true })
       await until("the missed result", () => second.text().includes("[team-b] finished (success"))
       assert.doesNotMatch(second.text(), /team-a/)
+      await second.kill()
+      await worker("team-c", "THREE")
+      const news = await run(["watch", "--once", "team-*"], { open: true }).done
+      assert.equal(news.code, 0)
+      assert.match(news.out, /^\[team-c\] started/)
       const shown = await run(["show", "team-a"])
       assert.deepEqual(shown.reports.map((report) => report.text), ["need a decision\nA or B"])
     }))

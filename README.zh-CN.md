@@ -144,7 +144,7 @@ node .\skills\cli-delegate\scripts\cli-delegate.mjs send --id <jobId> --mode int
 ```powershell
 $D = ".\skills\cli-delegate\scripts\cli-delegate.mjs"
 node $D run --cli codex --name app-login --detach --cwd <工作目录> --prompt-file <任务书.md>
-node $D watch 'app-*'
+node $D watch --once 'app-*'   # 有汇报或结果就打印并退出
 node $D send --id app-login --mode now --prompt "旧的那一列要留着"
 node $D stop app-login
 ```
