@@ -114,7 +114,7 @@ Options for run/resume:
   --settings <name|file> Claude overlay. Name from config.json, or a JSON path.
                          Omit to leave Claude on its own default settings.
   --read-only            Plan/review mode, no edits
-  --fast                 Codex: twice the speed for twice the usage. With send, a finished worker goes on fast
+  --fast / --no-fast     Codex: twice the speed for twice the usage, or not. With send, how a finished worker goes on
   --last, --resume-last  Most recently updated session for this cwd+cli
   --resume <id>          Continue a specific session id (required when several exist)
   --fresh                Force a new session
@@ -332,7 +332,7 @@ async function runDelegate(options) {
     effort: picked.effort,
     settings: options.settings || null,
     readOnly: Boolean(options.readOnly),
-    fast: Boolean(options.fast),
+    fast: options.fast,
     extraArgs: options.extraArgs,
   }
   const startedAt = new Date().toISOString()
@@ -395,7 +395,7 @@ async function runDelegate(options) {
     model: options.model,
     effort: options.effort,
     settings: options.settings,
-    fast: Boolean(options.fast),
+    fast: options.fast,
     extraArgs: options.extraArgs,
     schema: options.schema,
     jobId,
@@ -613,7 +613,7 @@ async function cmdSend(options) {
     if (!job.name || !job.sessionId) {
       fail("job_finished", { hint: "Job has finished. Use resume.", jobId: job.id })
     }
-    const started = await continueWorker(options.fast ? { ...job, fast: true } : job, prompt)
+    const started = await continueWorker(options.fast === undefined ? job : { ...job, fast: options.fast }, prompt)
     if (started.status === "started") return print({ ...started, status: "resumed", from: job.id })
     if (started.code !== "name_taken") {
       print(started)
@@ -633,7 +633,7 @@ function continueWorker(job, prompt) {
   argv.push("--name", job.name, "--no-note", "--allow-nested", "--allow-stale", "--prompt-file", promptFile)
   for (const flag of ["model", "effort", "account", "settings"]) if (job[flag]) argv.push(`--${flag}`, job[flag])
   if (job.readOnly) argv.push("--read-only")
-  if (job.fast) argv.push("--fast")
+  if (typeof job.fast === "boolean") argv.push(job.fast ? "--fast" : "--no-fast")
   if (job.extraArgs?.length) argv.push("--", ...job.extraArgs)
   return startDetached(argv, { jobId })
 }

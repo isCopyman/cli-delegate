@@ -190,7 +190,7 @@ export function attachCodex(child, { write, cwd, model, effort, fast, resumeId, 
       if (model) params.model = model
       if (effort) params.effort = effort
       // A resumed thread keeps the tier it had, whatever the config says, so it is asked for here.
-      if (fast) params.serviceTier = "priority"
+      if (fast !== undefined) params.serviceTier = fast ? "priority" : "default"
       const promise = new Promise((resolve) => {
         active = resolve
       })

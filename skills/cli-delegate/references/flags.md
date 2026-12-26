@@ -32,7 +32,7 @@ node "/absolute/path/to/this-skill/scripts/cli-delegate.mjs" extract --file "<js
 | `--read-only` | Review/plan, no edits |
 | `--settings <name\|file>` | Claude `--settings` overlay. A **name** from `config.json`, or a JSON path. **Omit** to leave Claude on its own default layers. |
 | `--model` / `--effort` | Optional. Omit unless the user named them. agy: omitting `--model` sends `gemini-4-neon-high`. Codex: omitting sends `gpt-6.3-astra` / `xhigh`, and it also takes `ultra` and `persistent` (see workers.md). |
-| `--fast` | Codex only. Twice the speed for twice the usage of the plan. On `run` / `resume`, or on `send` to a finished worker; it stays on for that worker. It does nothing to a turn already running. |
+| `--fast` / `--no-fast` | Codex only. Twice the speed for twice the usage of the plan, or standard speed. On `run` / `resume`, or on `send` to a finished worker; it stays that way for that worker. It does nothing to a turn already running: `stop` the worker, then `send`. Omit both to leave the thread as it was. |
 | `--name <worker>` | Name the job; every command that takes a job id takes the name. One running job per name. The child gets a note on how to `report`. |
 | `--detach` | Return once the job has started. It has its own process and outlives this shell and host. Default `--timeout` becomes 12 h. |
 | `--account <name>` | Codex: run on the login stored as `codex.accounts.<name>`. Omit for `~/.codex` (or `CODEX_HOME`). |

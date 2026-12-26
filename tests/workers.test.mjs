@@ -160,6 +160,14 @@ describe("workers", { concurrency: 6 }, () => {
       assert.equal((await run(["send", "--id", "kept", "--mode", "next", "--prompt", "STILL"])).status, "resumed")
       await run(["wait", "kept"])
       assert.equal(fake().split("tier=priority").length, 3, fake())
+
+      // And slow again until told otherwise.
+      assert.equal((await run(["send", "--id", "kept", "--mode", "next", "--no-fast", "--prompt", "CALM"])).status, "resumed")
+      await run(["wait", "kept"])
+      assert.equal((await run(["send", "--id", "kept", "--mode", "next", "--prompt", "CALMER"])).status, "resumed")
+      await run(["wait", "kept"])
+      assert.equal(fake().split("tier=priority").length, 3, fake())
+      assert.equal(fake().split("tier=default").length, 3, fake())
     }))
 
   it("a name belongs to one running worker", { timeout: 30000 }, () =>
