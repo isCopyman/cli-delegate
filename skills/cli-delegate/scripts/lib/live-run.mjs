@@ -166,6 +166,7 @@ export async function runLiveJob(spec) {
     resumeId,
     continueLast,
     settings,
+    fast,
     extraArgs,
     jobId,
     deadlineAt,
@@ -232,7 +233,7 @@ export async function runLiveJob(spec) {
   function bindDriver(nextChild, nextResumeId) {
     if (cli === "claude") return attachClaude(nextChild, { sessionId: nextResumeId || sessionHint })
     if (cli === "codex") {
-      return attachCodex(nextChild, { write, cwd, model, effort: mappedEffort, resumeId: nextResumeId, onSay: onActivity })
+      return attachCodex(nextChild, { write, cwd, model, effort: mappedEffort, fast, resumeId: nextResumeId, onSay: onActivity })
     }
     if (cli === "agy") return attachAgy(nextChild)
     return attachGrok(nextChild, { write, cwd, resumeId: nextResumeId })

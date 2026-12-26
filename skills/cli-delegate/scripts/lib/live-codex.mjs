@@ -45,7 +45,7 @@ function turnError(error) {
   return code && code !== "other" ? `${code}: ${error.message}` : error.message
 }
 
-export function attachCodex(child, { write, cwd, model, effort, resumeId, onSay } = {}) {
+export function attachCodex(child, { write, cwd, model, effort, fast, resumeId, onSay } = {}) {
   let nextId = 1
   const pending = new Map()
   let threadId = resumeId || null
@@ -189,6 +189,8 @@ export function attachCodex(child, { write, cwd, model, effort, resumeId, onSay 
       const params = { threadId, input: textInput(text) }
       if (model) params.model = model
       if (effort) params.effort = effort
+      // A resumed thread keeps the tier it had, whatever the config says, so it is asked for here.
+      if (fast) params.serviceTier = "priority"
       const promise = new Promise((resolve) => {
         active = resolve
       })

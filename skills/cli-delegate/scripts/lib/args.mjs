@@ -76,6 +76,7 @@ export function parseArgv(argv) {
     else if (token === "--resume-last" || token === "--last") options.continueLast = true
     else if (token === "--fresh") options.fresh = true
     else if (token === "--read-only") options.readOnly = true
+    else if (token === "--fast") options.fast = true
     else if (token === "--allow-nested") options.allowNested = true
     else if (token === "--worktree") options.worktree = true
     else if (token === "--allow-stale") options.allowStale = true

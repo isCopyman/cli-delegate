@@ -152,6 +152,14 @@ describe("workers", { concurrency: 6 }, () => {
       assert.equal(log.split(`home ${account}`).length, 3, log)
       assert.equal(log.split("turn effort=max").length, 3, log)
       assert.ok(log.includes(`job ${again.jobId}`))
+      assert.ok(!log.includes("tier=priority"), log)
+
+      // Asked once, it stays fast for as long as the worker goes on.
+      assert.equal((await run(["send", "--id", "kept", "--mode", "next", "--fast", "--prompt", "QUICK"])).status, "resumed")
+      await run(["wait", "kept"])
+      assert.equal((await run(["send", "--id", "kept", "--mode", "next", "--prompt", "STILL"])).status, "resumed")
+      await run(["wait", "kept"])
+      assert.equal(fake().split("tier=priority").length, 3, fake())
     }))
 
   it("a name belongs to one running worker", { timeout: 30000 }, () =>
