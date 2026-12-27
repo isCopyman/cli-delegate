@@ -1,3 +1,4 @@
+import { head } from "./text.mjs"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -96,7 +97,7 @@ function peekClaudeTitle(jsonlPath) {
             ? content.map((part) => part?.text || "").join("")
             : ""
       const title = text.replace(/\s+/g, " ").trim()
-      if (title) return title.slice(0, 80)
+      if (title) return head(title, 80)
     }
   } catch {
     // ignore

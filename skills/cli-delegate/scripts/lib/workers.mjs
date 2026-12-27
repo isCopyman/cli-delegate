@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 
+import { head } from "./text.mjs"
 import { jobDir, listPending } from "./inbox.mjs"
 import { pidRunning } from "./spawn.mjs"
 import { jobsDir, listJobs, writeFileWhole } from "./state.mjs"
@@ -21,7 +22,8 @@ export function isWorkerName(value) {
 
 export function clip(text, max) {
   const value = String(text ?? "").trim()
-  return value.length <= max ? value : `${value.slice(0, max)}…`
+  const prefix = head(value, max)
+  return prefix === value ? value : `${prefix}…`
 }
 
 function pulsePath(id, env) {

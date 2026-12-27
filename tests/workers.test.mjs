@@ -284,6 +284,34 @@ describe("workers", { concurrency: 6 }, () => {
       assert.match(next.result, /perms=none/)
     }))
 
+  it("Unicode survives previews, event and extract limits and old broken strings", () =>
+    withHome(async ({ run, cwd, env }) => {
+      const text = "a".repeat(158) + "😀xy"
+      const result = await run(["run", "--cli", "codex", "--name", "emoji", "--prompt", text])
+      const job = (await run(["show", "emoji"])).job
+      assert.equal(job.promptPreview, "a".repeat(158) + "😀…")
+      const file = path.join(cwd, "turn.jsonl")
+      fs.writeFileSync(file, JSON.stringify({ role: "user", text }))
+      assert.equal((await run(["extract", "--file", file, "--max-chars", "3"])).result, "😀xy")
+      const events = path.join(env.CLI_DELEGATE_HOME, "jobs", result.jobId, "events.jsonl")
+      fs.appendFileSync(events, JSON.stringify({ type: "report", text: "old\ud800" }) + "\n")
+      assert.equal((await run(["show", "emoji"])).reports[0].text, "old�")
+    }))
+
+  it("a large Unicode answer drains to the pipe as complete UTF-8 JSON", () =>
+    withHome(async ({ run, cwd, env }) => {
+      // Model a pipe that cannot take the full write immediately, even on Windows.
+      const delay = path.join(cwd, "slow.cjs")
+      fs.writeFileSync(delay, `const write = process.stdout.write.bind(process.stdout)
+        process.stdout.write = (...args) => setTimeout(() => write(...args), 30)`)
+      env.NODE_OPTIONS = `--require "${delay.replaceAll("\\", "/")}"`
+      const text = "文😀".repeat(90000)
+      fs.writeFileSync(path.join(cwd, "long.txt"), text)
+      const { out } = await run(["run", "--cli", "codex", "--prompt-file", "long.txt"], { open: true }).done
+      assert.ok(!out.includes("�"))
+      assert.ok(JSON.parse(out).result.includes(text))
+    }))
+
   it("names and patterns", () => {
     assert.ok(isWorkerName("app-kept.2"))
     for (const bad of ["", "-a", "a b", "run-1", "a/b", "*"]) assert.equal(isWorkerName(bad), false, bad)

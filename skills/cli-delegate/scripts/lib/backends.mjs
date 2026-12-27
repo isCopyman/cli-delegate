@@ -5,6 +5,7 @@ import process from "node:process"
 
 import os from "node:os"
 
+import { head } from "./text.mjs"
 import { interpretCliOutput } from "./parse.mjs"
 export { agyDeniedReply } from "./parse.mjs"
 import { schemaArgs } from "./schema.mjs"
@@ -330,7 +331,7 @@ export async function probeBinary(cli, binary, env = process.env) {
       timeoutMs: 8000,
       env,
     })
-    detail = (result.stdout || result.stderr).trim().slice(0, 400)
+    detail = head((result.stdout || result.stderr).trim(), 400)
     if (result.exitCode === 0) return { ok: true, detail }
   }
   return { ok: false, detail }

@@ -6,6 +6,7 @@ import process from "node:process"
 import { spawn } from "node:child_process"
 import { fileURLToPath } from "node:url"
 
+import { head, tail } from "./lib/text.mjs"
 import { ArgError, loadPrompt, parseArgv } from "./lib/args.mjs"
 import {
   ConfigError,
@@ -132,14 +133,13 @@ Options for run/resume:
 function clipText(text, max = 2000) {
   const value = String(text ?? "").trim()
   if (value.length <= max) return value
-  return value.slice(-max)
+  return tail(value, max)
 }
 
+class CliError extends Error {}
+
 function fail(message, extra = {}) {
-  process.stdout.write(
-    `${JSON.stringify({ status: "error", error: message, ...extra }, null, 2)}\n`
-  )
-  process.exit(1)
+  throw Object.assign(new CliError(message), { extra })
 }
 
 function parseArgs(argv) {
@@ -476,8 +476,7 @@ async function runDelegate(options) {
   } catch (error) {
     payload.warnings.push(`job record not saved: ${error.message}`)
   }
-  process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`)
-  process.exit({ success: 0, partial: 124, stopped: 130 }[outcome.status] ?? 1)
+  print(payload, { success: 0, partial: 124, stopped: 130 }[outcome.status] ?? 1)
 }
 
 /**
@@ -535,8 +534,12 @@ async function startDetached(argv, options) {
   }
 }
 
-function print(value) {
-  process.stdout.write(`${JSON.stringify(value, null, 2)}\n`)
+function print(value, exitCode) {
+  // Old jobs can contain a lone surrogate. Escaping it as JSON would still
+  // leave a string that downstream readers cannot encode as UTF-8.
+  const clean = (_, v) => typeof v === "string" ? v.replace(/[\ud800-\udfff]/gu, "�") : v
+  const text = JSON.stringify(value, clean, 2) + "\n"
+  process.stdout.write(text, exitCode === undefined ? undefined : () => process.exit(exitCode))
 }
 
 function cmdExtend(options) {
@@ -568,21 +571,15 @@ function cmdExtend(options) {
   writeJobExtend(job.id, until)
   const deadline = new Date(until).toISOString()
   updateJob(job.id, { deadline })
-  process.stdout.write(
-    `${JSON.stringify(
-      {
-        status: "success",
-        jobId: job.id,
-        cli: job.cli,
-        pid: job.pid,
-        addedMs: addMs,
-        until,
-        deadline,
-      },
-      null,
-      2
-    )}\n`
-  )
+  print({
+    status: "success",
+    jobId: job.id,
+    cli: job.cli,
+    pid: job.pid,
+    addedMs: addMs,
+    until,
+    deadline,
+  })
 }
 
 async function cmdSend(options) {
@@ -623,8 +620,7 @@ async function cmdSend(options) {
     const started = await continueWorker(options.fast === undefined ? job : { ...job, fast: options.fast }, prompt)
     if (started.status === "started") return print({ ...started, status: "resumed", from: job.id })
     if (started.code !== "name_taken") {
-      print(started)
-      process.exit(1)
+      return print(started, 1)
     }
   }
   fail("The worker kept changing while the message was sent. Check status and send again.", { jobId: job.id })
@@ -695,9 +691,7 @@ function cmdStatus(options) {
     return { ...job, status: jobStatusNow(job), inboxPending: summary.pending, deliveries: summary.deliveries }
   })
   const last = cli ? lastSession(cli, options.cwd) : null
-  process.stdout.write(
-    `${JSON.stringify({ status: "success", cli, cwd: options.cwd, lastSessionId: last, jobs }, null, 2)}\n`
-  )
+  print({ status: "success", cli, cwd: options.cwd, lastSessionId: last, jobs })
 }
 
 async function cmdWhich(options) {
@@ -705,9 +699,7 @@ async function cmdWhich(options) {
   const binary = resolveBinary(cli)
   if (!binary) fail(missingBinaryHint(cli), { cli })
   const probe = await probeBinary(cli, binary)
-  process.stdout.write(
-    `${JSON.stringify({ status: "success", cli, binary, ready: probe.ok, detail: probe.detail }, null, 2)}\n`
-  )
+  print({ status: "success", cli, binary, ready: probe.ok, detail: probe.detail })
 }
 
 async function listModelsForCli(cli) {
@@ -738,7 +730,7 @@ async function listModelsForCli(cli) {
       cli,
       binary,
       source: spec.source,
-      error: (spawned.stderr || spawned.stdout).trim().slice(0, 800) || `exit ${spawned.exitCode}`,
+      error: head((spawned.stderr || spawned.stdout).trim(), 800) || `exit ${spawned.exitCode}`,
       effort,
     }
   }
@@ -763,10 +755,9 @@ async function cmdModels(options) {
   }
   if (names.length === 1) {
     const one = results[0]
-    process.stdout.write(`${JSON.stringify(one, null, 2)}\n`)
-    process.exit(one.status === "error" ? 1 : 0)
+    return print(one, one.status === "error" ? 1 : 0)
   }
-  process.stdout.write(`${JSON.stringify({ status: "success", results }, null, 2)}\n`)
+  print({ status: "success", results })
 }
 
 function cmdSessions(options) {
@@ -776,9 +767,7 @@ function cmdSessions(options) {
     .flatMap((name) => listResumeCandidates(name, options.cwd, process.env, { limit }))
     .sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
     .slice(0, limit)
-  process.stdout.write(
-    `${JSON.stringify({ status: "success", cli, cwd: options.cwd, sessions }, null, 2)}\n`
-  )
+  print({ status: "success", cli, cwd: options.cwd, sessions })
 }
 
 function cmdShow(options) {
@@ -802,21 +791,15 @@ function cmdConfig(options) {
       const file = configPath()
       const exists = fs.existsSync(file)
       const config = loadConfig()
-      process.stdout.write(
-        `${JSON.stringify(
-          {
-            status: "success",
-            path: file,
-            exists,
-            example: exampleConfigPath(),
-            keys: knownConfigKeys(config),
-            config,
-            probe: { claude: { settings: probeClaudeSettings(config) } },
-          },
-          null,
-          2
-        )}\n`
-      )
+      print({
+        status: "success",
+        path: file,
+        exists,
+        example: exampleConfigPath(),
+        keys: knownConfigKeys(config),
+        config,
+        probe: { claude: { settings: probeClaudeSettings(config) } },
+      })
       return
     }
     if (action === "get") {
@@ -830,7 +813,7 @@ function cmdConfig(options) {
         value,
       }
       if (typeof value === "string") payload.exists = fs.existsSync(value)
-      process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`)
+      print(payload)
       return
     }
     if (action === "set") {
@@ -842,7 +825,7 @@ function cmdConfig(options) {
       const file = saveConfig(config)
       const payload = { status: "success", path: file, key, value }
       if (typeof value === "string") payload.exists = fs.existsSync(value)
-      process.stdout.write(`${JSON.stringify(payload, null, 2)}\n`)
+      print(payload)
       return
     }
     fail(`Unknown config action '${action}'. Use show, get, or set.`)
@@ -861,50 +844,56 @@ function cmdExtract(options) {
     fail(`Cannot read ${file}: ${error.message}`)
   }
   const text = extractTranscript(raw, options.maxChars)
-  process.stdout.write(
-    `${JSON.stringify({ status: "success", file, chars: text.length, result: text }, null, 2)}\n`
-  )
+  print({ status: "success", file, chars: text.length, result: text })
 }
 
-const argv = process.argv.slice(2)
-const parsed = parseArgs(argv)
-if (!parsed.command || parsed.help || parsed.command === "help") {
-  process.stderr.write(USAGE)
-  process.exit(parsed.help || parsed.command === "help" ? 0 : 2)
-}
-
-if (parsed.command === "run" || parsed.command === "resume") {
-  const started = await runDelegate(parsed)
-  if (started) {
-    print(started)
-    process.exit(started.status === "started" ? 0 : 1)
+async function main() {
+  const argv = process.argv.slice(2)
+  const parsed = parseArgs(argv)
+  if (!parsed.command || parsed.help || parsed.command === "help") {
+    process.stderr.write(USAGE)
+    process.exit(parsed.help || parsed.command === "help" ? 0 : 2)
   }
-} else if (parsed.command === "send") {
-  await cmdSend(parsed)
-} else if (parsed.command === "report") {
-  cmdReport(parsed)
-} else if (parsed.command === "watch") {
-  await watch(chosen(parsed), { once: parsed.once })
-} else if (parsed.command === "wait") {
-  await cmdWait(parsed)
-} else if (parsed.command === "stop") {
-  await cmdStop(parsed)
-} else if (parsed.command === "status") {
-  cmdStatus(parsed)
-} else if (parsed.command === "which") {
-  await cmdWhich(parsed)
-} else if (parsed.command === "models") {
-  await cmdModels(parsed)
-} else if (parsed.command === "sessions" || parsed.command === "list") {
-  cmdSessions(parsed)
-} else if (parsed.command === "show") {
-  cmdShow(parsed)
-} else if (parsed.command === "extend") {
-  cmdExtend(parsed)
-} else if (parsed.command === "extract") {
-  cmdExtract(parsed)
-} else if (parsed.command === "config") {
-  cmdConfig(parsed)
-} else {
-  fail(`Unknown command '${parsed.command}'`)
+
+  if (parsed.command === "run" || parsed.command === "resume") {
+    const started = await runDelegate(parsed)
+    if (started) {
+      print(started, started.status === "started" ? 0 : 1)
+    }
+  } else if (parsed.command === "send") {
+    await cmdSend(parsed)
+  } else if (parsed.command === "report") {
+    cmdReport(parsed)
+  } else if (parsed.command === "watch") {
+    await watch(chosen(parsed), { once: parsed.once })
+  } else if (parsed.command === "wait") {
+    await cmdWait(parsed)
+  } else if (parsed.command === "stop") {
+    await cmdStop(parsed)
+  } else if (parsed.command === "status") {
+    cmdStatus(parsed)
+  } else if (parsed.command === "which") {
+    await cmdWhich(parsed)
+  } else if (parsed.command === "models") {
+    await cmdModels(parsed)
+  } else if (parsed.command === "sessions" || parsed.command === "list") {
+    cmdSessions(parsed)
+  } else if (parsed.command === "show") {
+    cmdShow(parsed)
+  } else if (parsed.command === "extend") {
+    cmdExtend(parsed)
+  } else if (parsed.command === "extract") {
+    cmdExtract(parsed)
+  } else if (parsed.command === "config") {
+    cmdConfig(parsed)
+  } else {
+    fail(`Unknown command '${parsed.command}'`)
+  }
+}
+
+try {
+  await main()
+} catch (error) {
+  if (!(error instanceof CliError)) throw error
+  print({ status: "error", error: error.message, ...error.extra }, 1)
 }

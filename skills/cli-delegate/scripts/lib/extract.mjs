@@ -1,3 +1,4 @@
+import { tail } from "./text.mjs"
 import { parseJsonValue } from "./parse.mjs"
 
 const SKIP_TYPES = /tool[_-]?call|tool[_-]?result|tool_use|tool_result|function_call/i
@@ -71,7 +72,7 @@ export function formatTurns(turns, maxChars = 8000) {
   const cap = Number(maxChars)
   const limit = Number.isFinite(cap) && cap > 0 ? cap : 8000
   if (out.length <= limit) return out
-  return out.slice(out.length - limit)
+  return tail(out, limit)
 }
 
 export function extractTranscript(raw, maxChars = 8000) {

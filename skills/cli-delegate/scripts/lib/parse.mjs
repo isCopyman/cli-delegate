@@ -1,3 +1,5 @@
+import { head } from "./text.mjs"
+
 const SESSION_KEYS = [
   "session_id",
   "sessionId",
@@ -106,7 +108,8 @@ export function extractResultText(text) {
 export function previewPrompt(prompt, max = 160) {
   const text = String(prompt ?? "").replace(/\s+/g, " ").trim()
   if (text.length <= max) return text
-  return `${text.slice(0, max - 1)}…`
+  const prefix = head(text, max)
+  return prefix === text ? text : `${head(prefix, max - 1)}…`
 }
 
 export function lastJsonObject(text) {
