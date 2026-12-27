@@ -343,6 +343,38 @@ describe("workers", { concurrency: 6 }, () => {
       assert.ok(both.results.every((r) => r.status === "resumed"))
     }))
 
+  it("Codex defaults yield to explicit flags and send keeps a worker's saved settings", () =>
+    withHome(async ({ run, worker, fake }) => {
+      assert.equal((await run(["config", "set", "codex.fast", "true"])).value, true)
+      assert.equal((await run(["config", "set", "codex.effort", "high"])).value, "high")
+      assert.equal((await run(["config", "get", "codex.fast"])).value, true)
+      await worker("defaults", "ONE")
+      await run(["wait", "defaults"])
+      await worker("explicit", "TWO", "--no-fast", "--effort", "medium")
+      await run(["wait", "explicit"])
+      await run(["config", "set", "codex.fast", "false"])
+      await run(["config", "set", "codex.effort", "low"])
+      for (const extra of [[], ["--no-fast", "--effort", "max"], []]) {
+        await run(["send", "--id", "defaults", "--mode", "next", "--prompt", "MORE", ...extra])
+        await run(["wait", "defaults"])
+      }
+      await worker("new", "LAST")
+      await run(["wait", "new"])
+      const settings = [...fake().matchAll(/turn effort=(\w+) .*tier=(\w+)/g)].map((m) => m.slice(1))
+      assert.deepEqual(settings, [
+        ["high", "priority"], ["medium", "default"], ["high", "priority"],
+        ["max", "default"], ["max", "default"], ["low", "default"],
+      ])
+    }))
+
+  it("config rejects invalid speed and clears defaults with null", () =>
+    withHome(async ({ run }) => {
+      assert.match((await run(["config", "set", "codex.fast", "yes"])).error, /true or false/)
+      await run(["config", "set", "codex.fast", "false"])
+      assert.equal((await run(["config", "set", "codex.fast", "null"])).value, null)
+      assert.equal((await run(["config", "get", "codex.fast"])).value, null)
+    }))
+
   it("names and patterns", () => {
     assert.ok(isWorkerName("app-kept.2"))
     for (const bad of ["", "-a", "a b", "run-1", "a/b", "*"]) assert.equal(isWorkerName(bad), false, bad)

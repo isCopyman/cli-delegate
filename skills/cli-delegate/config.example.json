@@ -4,6 +4,8 @@
     "claude.settings": "Map of name → absolute JSON path.",
     "claude.settings.cpa": "Example name. config set claude.settings.cpa C:/Users/YOU/.claude/settings_CPA.json then run --settings cpa",
     "claude.settings.official": "Example name. config set claude.settings.official C:/Users/YOU/.claude/settings.json then run --settings official",
+    "codex.fast": "Optional boolean. Set with config set codex.fast true.",
+    "codex.effort": "Optional level. Set with config set codex.effort high.",
     "codex.accounts": "Map of name → folder that holds one Codex login (its CODEX_HOME). Then run --account <name>. The folder is used in place, never copied."
   },
   "claude": {

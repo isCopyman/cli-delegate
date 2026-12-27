@@ -78,9 +78,12 @@ function normalizeSettingsMap(raw) {
 
 export function normalizeConfig(raw) {
   const src = stripComments(raw && typeof raw === "object" ? raw : {})
+  const codex = { accounts: normalizeSettingsMap(src.codex?.accounts) }
+  if (typeof src.codex?.fast === "boolean") codex.fast = src.codex.fast
+  if (typeof src.codex?.effort === "string" && src.codex.effort.trim()) codex.effort = src.codex.effort.trim()
   return {
     claude: { settings: normalizeSettingsMap(src.claude?.settings) },
-    codex: { accounts: normalizeSettingsMap(src.codex?.accounts) },
+    codex,
   }
 }
 
@@ -122,6 +125,7 @@ export function knownConfigKeys(config) {
   for (const name of Object.keys(config?.codex?.accounts || {}).sort()) {
     keys.push(`codex.accounts.${name}`)
   }
+  keys.push("codex.fast", "codex.effort")
   return keys
 }
 
@@ -136,6 +140,7 @@ export function probeClaudeSettings(config) {
 
 function parseKey(key) {
   const raw = String(key ?? "").trim()
+  if (raw === "codex.fast" || raw === "codex.effort") return { kind: "default", name: raw.split(".")[1] }
   const match = raw.match(/^(claude\.settings|codex\.accounts)(?:\.([^.]+))?$/)
   if (match) {
     const [, table, name] = match
@@ -144,7 +149,7 @@ function parseKey(key) {
     return { kind: "alias", table, name }
   }
   throw new ConfigError(
-    `Unknown config key '${key}'. Use claude.settings.<name> or codex.accounts.<name>.`
+    `Unknown config key '${key}'. Use claude.settings.<name>, codex.accounts.<name>, codex.fast or codex.effort.`
   )
 }
 
@@ -157,6 +162,7 @@ function tableOf(config, table) {
 
 export function getConfigValue(config, key) {
   const spec = parseKey(key)
+  if (spec.kind === "default") return config.codex?.[spec.name] ?? null
   const table = tableOf(config, spec.table)
   if (spec.kind === "map") return table
   return table[spec.name] ?? null
@@ -164,14 +170,21 @@ export function getConfigValue(config, key) {
 
 export function setConfigValue(config, key, rawValue) {
   const spec = parseKey(key)
-  const table = tableOf(config, spec.table)
   if (spec.kind === "map") {
     throw new ConfigError(`Set a named link: config set ${spec.table}.<name> <path>.`)
   }
+  const table = spec.kind === "default" ? (config.codex ||= {}) : tableOf(config, spec.table)
   const trimmed = rawValue == null ? "" : String(rawValue).trim()
   if (!trimmed || trimmed === "null") {
     delete table[spec.name]
     return null
+  }
+  if (spec.kind === "default") {
+    if (spec.name === "fast" && !["true", "false"].includes(trimmed)) {
+      throw new ConfigError("codex.fast takes true or false.")
+    }
+    table[spec.name] = spec.name === "fast" ? trimmed === "true" : trimmed
+    return table[spec.name]
   }
   if (!looksLikeSettingsPath(trimmed) && !path.isAbsolute(trimmed)) {
     throw new ConfigError(
@@ -200,6 +213,14 @@ export function applyUserConfig(options, env = process.env) {
   const applied = []
   options.configPath = configPath(env)
   options.configApplied = applied
+  if (normalizeCli(options.cli) === "codex") {
+    for (const key of ["fast", "effort"]) {
+      if (options[key] === undefined && config.codex[key] !== undefined) {
+        options[key] = config.codex[key]
+        applied.push(`codex.${key}`)
+      }
+    }
+  }
   if (normalizeCli(options.cli) !== "claude") return config
 
   const requested = options.settings == null ? "" : String(options.settings).trim()

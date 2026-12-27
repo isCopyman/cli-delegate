@@ -48,7 +48,7 @@ test("example config parses as an empty named map", () => {
   const config = normalizeConfig(raw)
   assert.deepEqual(config.claude.settings, {})
   assert.equal("_comment" in config, false)
-  assert.deepEqual(knownConfigKeys(config), ["claude.settings", "codex.accounts"])
+  assert.deepEqual(knownConfigKeys(config), ["claude.settings", "codex.accounts", "codex.fast", "codex.effort"])
 })
 
 test("old single-path claude.settings becomes a named link", () => {

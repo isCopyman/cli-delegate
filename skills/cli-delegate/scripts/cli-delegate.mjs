@@ -111,7 +111,7 @@ Options for run/resume:
   --allow-stale          Do not warn when a reused worktree is behind source HEAD
   --model <id>           Optional. Omit to use the child CLI default
                          (agy has no print-mode default: omitting sends gemini-4-neon-high;
-                          codex: omitting sends gpt-6.3-astra, effort xhigh)
+                          codex: gpt-6.3-astra, effort from codex.effort or xhigh)
   --effort <level>       Optional. low|medium|high|xhigh|max; Codex also ultra|persistent
   --settings <name|file> Claude overlay. Name from config.json, or a JSON path.
                          Omit to leave Claude on its own default settings.
@@ -630,7 +630,11 @@ async function sendOne(id, prompt, options) {
     if (!job.name || !job.sessionId) {
       fail("job_finished", { hint: "Job has finished. Use resume.", jobId: job.id })
     }
-    const started = await continueWorker(options.fast === undefined ? job : { ...job, fast: options.fast }, prompt)
+    const started = await continueWorker({
+      ...job,
+      fast: options.fast ?? job.fast,
+      effort: job.cli === "codex" ? options.effort ?? job.effort : job.effort,
+    }, prompt)
     if (started.status === "started") return { ...started, status: "resumed", from: job.id }
     if (started.code !== "name_taken") return started
   }
@@ -823,7 +827,7 @@ function cmdConfig(options) {
         key,
         value,
       }
-      if (typeof value === "string") payload.exists = fs.existsSync(value)
+      if (typeof value === "string" && key !== "codex.effort") payload.exists = fs.existsSync(value)
       print(payload)
       return
     }
@@ -831,11 +835,11 @@ function cmdConfig(options) {
       const config = loadConfig()
       if (!key) fail("Pass a key. Known: " + knownConfigKeys(config).join(", "))
       const raw = rest.join(" ").trim()
-      if (!raw) fail(`Pass a path for ${key}, or null to remove that name.`)
+      if (!raw) fail(`Pass a value for ${key}, or null to remove it.`)
       const value = setConfigValue(config, key, raw === "null" ? "" : raw)
       const file = saveConfig(config)
       const payload = { status: "success", path: file, key, value }
-      if (typeof value === "string") payload.exists = fs.existsSync(value)
+      if (typeof value === "string" && key !== "codex.effort") payload.exists = fs.existsSync(value)
       print(payload)
       return
     }
