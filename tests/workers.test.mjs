@@ -500,6 +500,52 @@ describe("workers", { concurrency: 6 }, () => {
       assert.match(reply.out, /report: progress[\s\S]*question: Choose\?/)
     }))
 
+  it("quota shows only the newest Codex limits per home without login files", () =>
+    withHome(async ({ env, home, run }) => {
+      const directory = path.join(home, "second")
+      await run(["config", "set", "codex.accounts.second", directory])
+      await run(["config", "set", "codex.accounts.unused", path.join(home, "unused")])
+      const at = "2026-03-14T04:00:00.000Z"
+      const previous = "2026-03-13T04:00:00.000Z"
+      const primary = { used_percent: 22.5, window_minutes: 300, resets_at: 1800000000, extra: "PRIVATE" }
+      const sample = (timestamp, limits) => JSON.stringify({ timestamp, type: "event_msg",
+        payload: { type: "token_count", rate_limits: { ...limits, plan_type: "PRIVATE" }, info: "PRIVATE" } })
+      function write(folder, key, lines) {
+        const day = path.join(folder, "sessions", "2026", "03", "14")
+        fs.mkdirSync(day, { recursive: true })
+        fs.writeFileSync(path.join(day, "rollout-" + key + ".jsonl"), lines.join("\n") + "\n")
+      }
+      write(env.CODEX_HOME, "older", [sample(previous, { primary }), sample(at, { primary,
+        secondary: { used_percent: 0, resets_at: null } }), "a".repeat(65500), "{unfinished"])
+      write(env.CODEX_HOME, "recent", [sample(previous, { primary: { used_percent: 99 } }),
+        sample(at, { primary: { used_percent: "PRIVATE" } })])
+      write(directory, "second", [sample(previous, { primary: { used_percent: 70 } }),
+        JSON.stringify({ type: "response_item", timestamp: at, payload: { rate_limits: { primary } } })])
+      // Fail on even a login existence check, a child CLI, or an outbound connection.
+      const guard = path.join(home, "offline.cjs")
+      fs.writeFileSync(guard, `const fs = require("node:fs")
+        for (const key of ["existsSync", "statSync", "openSync", "readFileSync"]) {
+          const original = fs[key]
+          fs[key] = (file, ...rest) => {
+            if (String(file).endsWith("auth.json")) process.exit(42)
+            return original(file, ...rest)
+          }
+        }
+        require("node:net").Socket.prototype.connect = () => process.exit(43)
+        require("node:child_process").ChildProcess.prototype.spawn = () => process.exit(44)`)
+      env.NODE_OPTIONS = `--require "${guard.replaceAll("\\", "/")}"`
+      const result = await run(["quota"])
+      assert.equal(result.code, 0)
+      assert.deepEqual(result.accounts, [
+        { account: null, at, primary: { usedPercent: 22.5, windowMinutes: 300, resetsAt: "2027-01-15T08:00:00.000Z" },
+          secondary: { usedPercent: 0, windowMinutes: null, resetsAt: null } },
+        { account: "second", at: previous, primary: { usedPercent: 70, windowMinutes: null, resetsAt: null }, secondary: null },
+        { account: "unused", at: null, primary: null, secondary: null },
+      ])
+      assert.ok(!JSON.stringify(result).includes("PRIVATE"))
+      assert.ok(!JSON.stringify(result).includes(JSON.stringify(home).slice(1, -1)))
+    }))
+
   it("names and patterns", () => {
     assert.ok(isWorkerName("app-kept.2"))
     for (const bad of ["", "-a", "a b", "run-1", "a/b", "*"]) assert.equal(isWorkerName(bad), false, bad)

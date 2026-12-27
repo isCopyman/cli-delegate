@@ -288,11 +288,8 @@ function listCodexDayDirs(root) {
   return days
 }
 
-function listCodex(cwd, limit, env) {
-  const root = path.join(codexHome(env), "sessions")
-  if (!fs.existsSync(root)) return []
-  const cap = Number(limit) > 0 ? Number(limit) : DEFAULT_LIMIT
-  const out = []
+export function codexRollouts(folder = codexHome(), { regularOnly = false } = {}) {
+  const root = path.join(folder, "sessions")
   const files = []
   for (const dir of listCodexDayDirs(root)) {
     let entries = []
@@ -303,15 +300,20 @@ function listCodex(cwd, limit, env) {
     }
     entries.sort((left, right) => right.name.localeCompare(left.name))
     for (const entry of entries) {
-      if (entry.isDirectory()) continue
+      if (entry.isDirectory() || (regularOnly && !entry.isFile())) continue
       if (!entry.name.startsWith("rollout-") || !entry.name.endsWith(".jsonl")) continue
       const full = path.join(dir, entry.name)
       files.push({ full, updatedAt: mtimeIso(full) })
     }
   }
   // A session created months ago may have been resumed today.
-  files.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
-  for (const { full, updatedAt } of files) {
+  return files.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")))
+}
+
+function listCodex(cwd, limit, env) {
+  const cap = Number(limit) > 0 ? Number(limit) : DEFAULT_LIMIT
+  const out = []
+  for (const { full, updatedAt } of codexRollouts(codexHome(env))) {
     let first = ""
     try {
       first = readFirstLine(full)

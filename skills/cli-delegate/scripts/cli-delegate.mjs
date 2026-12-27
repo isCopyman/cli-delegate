@@ -35,6 +35,7 @@ import { enqueueInbox, inboxSummary, isSendMode, jobDir, withdraw } from "./lib/
 import { runLiveJob, runOneshotJob, usesLive } from "./lib/live-run.mjs"
 import { effortHint, modelListArgs, parseModelList } from "./lib/models.mjs"
 import { extractTranscript } from "./lib/extract.mjs"
+import { quota } from "./lib/quota.mjs"
 import { previewPrompt } from "./lib/parse.mjs"
 import { loadSchemaObject } from "./lib/schema.mjs"
 import { DEFAULT_TIMEOUT_MS, pidRunning, runProcess } from "./lib/spawn.mjs"
@@ -100,6 +101,7 @@ const USAGE = `Usage:
   node cli-delegate.mjs sessions [--cli <name>] [--cwd <dir>] [--limit N]
   node cli-delegate.mjs which --cli <name>
   node cli-delegate.mjs models [--cli <name>]
+  node cli-delegate.mjs quota   # last recorded Codex limits per account, offline
   node cli-delegate.mjs config
   node cli-delegate.mjs config get <key>
   node cli-delegate.mjs config set <key> <value>
@@ -922,6 +924,12 @@ async function main() {
     cmdExtend(parsed)
   } else if (parsed.command === "extract") {
     cmdExtract(parsed)
+  } else if (parsed.command === "quota") {
+    try {
+      print({ status: "success", accounts: quota(loadConfig().codex.accounts) })
+    } catch {
+      fail("Cannot read Codex quota. Check the account configuration.")
+    }
   } else if (parsed.command === "config") {
     cmdConfig(parsed)
   } else {
