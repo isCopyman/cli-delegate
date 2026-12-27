@@ -427,6 +427,79 @@ describe("workers", { concurrency: 6 }, () => {
       assert.match(rows.out.trim(), /^active\s+3 min\s+quiet \d+s\s+one two$/)
     }))
 
+  it("watch batches from startup, filters per cursor and clips by code point with a full-text path", () =>
+    withHome(async ({ run, env, cwd }) => {
+      const job = { name: "batch", id: "run-batch", cli: "codex", pid: process.pid, cwd, status: "running" }
+      recordJob(job, env)
+      appendEvent(job.id, { type: "started", cli: "codex" }, env)
+      appendEvent(job.id, { type: "report", text: "好😀abc" }, env)
+      const start = Date.now()
+      const args = ["watch", "--once", "batch", "--min-ms", "1800", "--events", "report", "--max-chars", "2"]
+      const watcher = run(args, { open: true })
+      await sleep(700)
+      const early = watcher.text()
+      appendEvent(job.id, { type: "report", text: "OK" }, env)
+      const result = await watcher.done
+      const elapsed = Date.now() - start
+      const all = await run(["watch", "--once", "batch", "--min-ms", "1"], { open: true }).done
+      recordJob({ ...job, status: "success" }, env)
+      assert.equal(early, "")
+      assert.ok(elapsed >= 1800)
+      assert.match(result.out, /report: 好😀….*3 more.*show run-batch[\s\S]*report: OK/)
+      assert.doesNotMatch(result.out, /started|abc|�/)
+      assert.match(all.out, /started: codex[\s\S]*好😀abc/)
+    }))
+
+  for (const kind of ["question", "lost", "error"]) {
+    it("watch wakes immediately on " + kind, { timeout: 12000 }, () =>
+      withHome(async ({ run, cwd, env }) => {
+        const job = { name: "wake", id: "run-wake", cli: "codex", cwd, status: "running",
+          pid: kind === "lost" ? null : process.pid }
+        recordJob(job, env)
+        if (kind === "question") await run(["report", "--id", "wake", "--question", "--prompt", "Which?"])
+        if (kind === "error") appendEvent(job.id, { type: "finished", status: "error", error: "bad news" }, env)
+        const watcher = run(["watch", "wake", "--once", "--min-ms", "30000", "--events", kind], { open: true })
+        const timer = setTimeout(() => watcher.kill(), 6000)
+        const reply = await watcher.done
+        clearTimeout(timer)
+        recordJob({ ...job, status: "success" }, env)
+        assert.equal(reply.code, 0, reply.out)
+        assert.match(reply.out, { question: /question: Which\?/, lost: /lost:/, error: /finished \(error.*bad news/ }[kind])
+        if (kind === "question") assert.equal((await run(["show", "wake"])).reports[0].question, true)
+      }))
+  }
+
+  it("long reports remain available past the old event limit", () =>
+    withHome(async ({ run, cwd, env }) => {
+      const text = "a".repeat(19999) + "😀END"
+      recordJob({ id: "run-long", name: "long", cwd, status: "success" }, env)
+      fs.writeFileSync(path.join(cwd, "full"), text)
+      await run(["report", "--id", "long", "--prompt-file", "full"])
+      const report = (await run(["show", "long"])).reports[0]
+      assert.ok(report.text.endsWith("😀END"))
+    }))
+
+  it("a restarted batch keeps unsent reports and wakes early when a question follows", { timeout: 15000 }, () =>
+    withHome(async ({ run, env, cwd, home }) => {
+      const job = { name: "bundle", id: "run-bundle", cli: "codex", cwd, pid: process.pid, status: "running" }
+      recordJob(job, env)
+      appendEvent(job.id, { type: "report", text: "progress" }, env)
+      const args = ["watch", "--once", "bundle", "--min-ms", "30000"]
+      const first = run(args, { open: true })
+      await until("watch cursor", () => fs.existsSync(path.join(home, "watch")))
+      await sleep(200)
+      await first.kill()
+      const next = run(args, { open: true })
+      await sleep(500)
+      await run(["report", "--id", "bundle", "--question", "--prompt", "Choose?"])
+      const timer = setTimeout(() => next.kill(), 6000)
+      const reply = await next.done
+      clearTimeout(timer)
+      recordJob({ ...job, status: "success" }, env)
+      assert.equal(reply.code, 0)
+      assert.match(reply.out, /report: progress[\s\S]*question: Choose\?/)
+    }))
+
   it("names and patterns", () => {
     assert.ok(isWorkerName("app-kept.2"))
     for (const bad of ["", "-a", "a b", "run-1", "a/b", "*"]) assert.equal(isWorkerName(bad), false, bad)

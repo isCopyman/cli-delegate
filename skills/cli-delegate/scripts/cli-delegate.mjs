@@ -86,8 +86,8 @@ const USAGE = `Usage:
   node cli-delegate.mjs resume --cli <grok|cursor|claude|codex|agy> [--id <session>] [prompt]
   node cli-delegate.mjs run --cli codex --name <worker> --detach --cwd <dir> --prompt-file <abs>
   node cli-delegate.mjs send --id <job|name> [--id …] --mode now|next|interrupt (--prompt "…" | --prompt-file <abs>)
-  node cli-delegate.mjs report --id <name> (--prompt "…" | --prompt-file <abs>)   # called by a worker
-  node cli-delegate.mjs watch [--once] <name|pattern>...   # prints reports and results; --once ends after the first news
+  node cli-delegate.mjs report --id <name> [--question] (--prompt "…" | --prompt-file <abs>)   # called by a worker
+  node cli-delegate.mjs watch [--once [--min-ms N]] [--events report,question,error,lost] [--max-chars N] <name|pattern>...
   node cli-delegate.mjs watch <name> --until <report-regex> [--since <ISO>] [--timeout <ms>]
   node cli-delegate.mjs reports <name|pattern>... [--since <ISO>]
   node cli-delegate.mjs wait <name|pattern>... [--timeout <ms>]
@@ -669,7 +669,7 @@ function cmdReport(options) {
     fail(error.message)
   }
   if (!text.trim()) fail("Pass --prompt or --prompt-file.")
-  appendEvent(job.id, { type: "report", text })
+  appendEvent(job.id, { type: "report", text, question: options.question })
   print({ status: "accepted", name: job.name, jobId: job.id })
 }
 
@@ -803,12 +803,15 @@ function cmdShow(options) {
   if (!id) fail("Pass a job id.")
   const job = findJob(id)
   if (!job) fail(`Unknown job ${id}`)
-  const reports = readEvents(job.id).events.filter((event) => event.type === "report")
+  const { events } = readEvents(job.id)
+  const reports = events.filter((event) => event.type === "report")
+  const turns = events.filter((event) => event.type === "turn")
   print({
     status: "success",
     job: { ...job, status: jobStatusNow(job) },
     result: readJobResult(job.id),
-    ...(reports.length && { reports: reports.map(({ at, text }) => ({ at, text })) }),
+    ...(reports.length && { reports: reports.map(({ at, text, question }) => ({ at, text, question })) }),
+    ...(turns.length && { turns }),
   })
 }
 
@@ -896,10 +899,11 @@ async function main() {
     print({ status: "success", reports: reportsSince(chosen(parsed), parsed.since) })
   } else if (parsed.command === "watch" && parsed.until) {
     await waitForReport(chosen(parsed), {
-      until: parsed.until, since: parsed.since, timeoutMs: parsed.timeoutGiven ? parsed.timeoutMs : Infinity,
+      until: parsed.until, since: parsed.since, maxChars: parsed.maxChars,
+      timeoutMs: parsed.timeoutGiven ? parsed.timeoutMs : Infinity,
     })
   } else if (parsed.command === "watch") {
-    await watch(chosen(parsed), { once: parsed.once })
+    await watch(chosen(parsed), parsed)
   } else if (parsed.command === "wait") {
     await cmdWait(parsed)
   } else if (parsed.command === "stop") {

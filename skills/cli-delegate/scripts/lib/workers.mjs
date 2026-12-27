@@ -14,7 +14,6 @@ import { jobsDir, listJobs, writeFileWhole } from "./state.mjs"
 
 const NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/
 const PULSE_FRESH_MS = 60000
-export const EVENT_TEXT_MAX = 20000
 
 export function isWorkerName(value) {
   return NAME_RE.test(String(value ?? "")) && !/^run-/i.test(value)
@@ -66,7 +65,7 @@ function eventsPath(id, env) {
 export function appendEvent(id, event, env = process.env) {
   fs.mkdirSync(jobDir(id, env), { recursive: true })
   const record = { at: new Date().toISOString(), ...event }
-  if (record.text) record.text = clip(record.text, EVENT_TEXT_MAX)
+  if (record.text) record.text = String(record.text).trim()
   fs.appendFileSync(eventsPath(id, env), `${JSON.stringify(record)}\n`, "utf8")
   return record
 }
@@ -206,8 +205,9 @@ export function workerNote(name, script) {
     `  ${call} --prompt "<text>"`,
     `  ${call} --prompt-file "<absolute path>"    (long text, or text with quotes)`,
     "",
+    "Add --question to report when you need a decision or are blocked. It wakes the lead early.",
     "Report when something needs the lead's decision, when you are blocked, and when a milestone is done. Do not report every step. Say what you checked and what you did not.",
-    "The lead's messages arrive in this conversation, also in the middle of your work. If you cannot go on without an answer, report the question and end your turn; the answer continues this conversation with everything you know now.",
+    "The lead's messages arrive in this conversation, also in the middle of your work. If you cannot go on without an answer, use report --question and end your turn; the answer continues this conversation with everything you know now.",
   ].join("\n")
 }
 

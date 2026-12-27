@@ -35,7 +35,7 @@ export function parseArgv(argv, base = process.cwd()) {
     command: command || "",
     positional: [],
     timeoutMs: DEFAULT_TIMEOUT_MS,
-    maxChars: 8000,
+    maxChars: command === "watch" ? undefined : 8000,
     extraArgs: [],
   }
   for (let i = 0; i < rest.length; i++) {
@@ -80,6 +80,16 @@ export function parseArgv(argv, base = process.cwd()) {
     else if (token === "--account") options.account = next()
     else if (token === "--job-id") options.jobId = next()
     else if (token === "--detach") options.detach = true
+    else if (token === "--question" && command === "report") options.question = true
+    else if (token === "--events" && command === "watch") {
+      const kinds = next().split(",").map((kind) => kind.trim())
+      const allowed = ["started", "report", "question", "turn", "finished", "error", "lost"]
+      if (kinds.some((kind) => !allowed.includes(kind))) {
+        throw new ArgError(`--events takes a comma-separated list of ${allowed.join(", ")}.`)
+      }
+      options.events = new Set(kinds)
+    }
+    else if (token === "--min-ms" && command === "watch") options.minMs = Number(next())
     else if (token === "--running" && command === "status") options.running = true
     else if (token === "--since" && ["reports", "watch"].includes(command)) {
       options.since = Date.parse(next())
@@ -112,6 +122,17 @@ export function parseArgv(argv, base = process.cwd()) {
       throw new ArgError(`Unknown option ${token}`)
     } else {
       options.positional.push(token)
+    }
+  }
+  if (command === "watch") {
+    if (options.maxChars !== undefined && !(Number.isSafeInteger(options.maxChars) && options.maxChars > 0)) {
+      throw new ArgError("--max-chars must be a positive integer.")
+    }
+    if (options.minMs !== undefined && (!options.once || !Number.isSafeInteger(options.minMs) || options.minMs < 0)) {
+      throw new ArgError("--min-ms takes a nonnegative integer with watch --once.")
+    }
+    if (options.until && (options.events || options.minMs !== undefined)) {
+      throw new ArgError("--until waits for reports alone. Omit --events and --min-ms.")
     }
   }
   if (command === "watch" && options.since !== undefined && !options.until) {
