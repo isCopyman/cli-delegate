@@ -258,6 +258,32 @@ describe("workers", { concurrency: 6 }, () => {
       }
     }))
 
+  it("named sessions survive the 300-job limit and a legacy state rewrite", () =>
+    withHome(async ({ home, env, cwd, run }) => {
+      const file = path.join(home, "state.json")
+      const old = { name: "long-ago", id: "run-first", status: "success", cli: "codex", cwd,
+        sessionId: "thread-old", createdAt: "2025-01-01T00:00:00Z", readOnly: true }
+      const recent = Array.from({ length: 299 }, (_, i) => ({ id: "run-" + i, cwd, cli: "codex" }))
+      // Start with an old-format file. Its writer only preserves workspaces and 300 jobs.
+      const legacyWrite = ({ workspaces, jobs }) =>
+        fs.writeFileSync(file, JSON.stringify({ workspaces, jobs: jobs.slice(0, 300) }))
+      legacyWrite({ workspaces: {}, jobs: [...recent, old] })
+      assert.equal((await run(["show", old.name])).job.sessionId, old.sessionId)
+      recordJob({ id: "run-new", cli: "codex", cwd, name: "newer", status: "success" }, env)
+      assert.deepEqual((await run(["show", old.name])).job, old)
+      const legacy = JSON.parse(fs.readFileSync(file, "utf8"))
+      assert.equal(legacy.jobs[0].name, "newer")
+      assert.equal(legacy.workspaces[Object.keys(legacy.workspaces)[0]].codex.lastJobId, "run-new")
+      legacyWrite(legacy)
+      assert.deepEqual((await run(["show", old.id])).job, old)
+      assert.equal(loadState(env).jobs.filter((j) => j.id === old.id).length, 1)
+      assert.equal((await run(["send", "--id", old.name, "--mode", "next", "--prompt", "GO"])).status, "resumed")
+      const next = await run(["wait", old.name])
+      assert.equal(next.sessionId, old.sessionId)
+      assert.equal(next.cwd, cwd)
+      assert.match(next.result, /perms=none/)
+    }))
+
   it("names and patterns", () => {
     assert.ok(isWorkerName("app-kept.2"))
     for (const bad of ["", "-a", "a b", "run-1", "a/b", "*"]) assert.equal(isWorkerName(bad), false, bad)

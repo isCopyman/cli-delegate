@@ -38,10 +38,17 @@ export function loadState(env = process.env) {
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8"))
     if (!parsed || typeof parsed !== "object") return emptyState()
-    return {
-      workspaces: parsed.workspaces && typeof parsed.workspaces === "object" ? parsed.workspaces : {},
-      jobs: Array.isArray(parsed.jobs) ? parsed.jobs : [],
+    const workspaces = parsed.workspaces && typeof parsed.workspaces === "object" ? parsed.workspaces : {}
+    const jobs = Array.isArray(parsed.jobs) ? parsed.jobs : []
+    // Older writers keep workspace fields but truncate jobs. A recent record
+    // always wins over the copy, including updates from an older runner.
+    const seen = new Set(jobs.map((job) => job.id))
+    for (const workspace of Object.values(workspaces)) {
+      for (const job of workspace.workers || []) {
+        if (!seen.has(job.id)) jobs.push(job)
+      }
     }
+    return { workspaces, jobs }
   } catch {
     return emptyState()
   }
@@ -75,6 +82,20 @@ export function saveState(state, env = process.env) {
   const next = {
     workspaces: state.workspaces ?? {},
     jobs: (state.jobs ?? []).slice(0, MAX_JOBS),
+  }
+  // One continuation per name, even after hundreds of unrelated turns.
+  const latest = new Map()
+  for (const job of state.jobs || []) {
+    if (!job.name || !job.cwd) continue
+    const key = job.name.toLowerCase()
+    const prior = latest.get(key)
+    if (!prior || (job.createdAt || "") > (prior.createdAt || "")) latest.set(key, job)
+  }
+  for (const workspace of Object.values(next.workspaces)) delete workspace.workers
+  for (const job of latest.values()) {
+    const workspace = next.workspaces[cwdKey(job.sourceCwd || job.cwd)] ||= {}
+    workspace.workers ||= []
+    workspace.workers.push(job)
   }
   writeFileWhole(statePath(env), `${JSON.stringify(next, null, 2)}\n`)
 }
@@ -138,7 +159,7 @@ function putJob(state, job) {
   if (job.cwd && cwdKey(job.cwd) !== cwdKey(sourceCwd)) {
     touchWorkspace(state, job.cwd, job.cli, patch)
   }
-  state.jobs = [job, ...state.jobs.filter((item) => item.id !== job.id)].slice(0, MAX_JOBS)
+  state.jobs = [job, ...state.jobs.filter((item) => item.id !== job.id)]
   return job
 }
 
@@ -207,7 +228,7 @@ function candidateFromJob(job) {
 }
 
 export function listResumeCandidates(cli, cwd, env = process.env, { limit = Infinity } = {}) {
-  const jobs = listJobs({ cli, cwd, limit: MAX_JOBS }, env)
+  const jobs = listJobs({ cli, cwd, limit: Infinity }, env)
   const bySession = new Map()
   for (const job of jobs) {
     if (!job.sessionId) continue
