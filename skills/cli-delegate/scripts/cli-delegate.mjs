@@ -41,6 +41,7 @@ import { prepareWorktree } from "./lib/worktree.mjs"
 import {
   generateJobId,
   getJob,
+  homeDir,
   jobExtendPath,
   lastSession,
   lastWorktreePath,
@@ -143,7 +144,9 @@ function fail(message, extra = {}) {
 
 function parseArgs(argv) {
   try {
-    return parseArgv(argv)
+    const base = process.env.CLI_DELEGATE_LAUNCH_DIR
+    delete process.env.CLI_DELEGATE_LAUNCH_DIR
+    return parseArgv(argv, base)
   } catch (error) {
     fail(error instanceof ArgError ? error.message : error.message)
   }
@@ -492,6 +495,10 @@ async function startDetached(argv, options) {
   const outFile = path.join(dir, "runner.out")
   const out = fs.openSync(outFile, "w")
   const child = spawn(process.execPath, [SCRIPT, ...own, ...(end < 0 ? [] : argv.slice(end))], {
+    // A checkout cleanup may kill every process whose cwd is that checkout.
+    // Only the vendor process belongs in a workspace.
+    cwd: dir,
+    env: { ...process.env, CLI_DELEGATE_HOME: homeDir(), CLI_DELEGATE_LAUNCH_DIR: process.cwd() },
     detached: true,
     windowsHide: true,
     stdio: ["ignore", out, out],

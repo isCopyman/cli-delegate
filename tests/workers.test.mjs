@@ -229,6 +229,35 @@ describe("workers", { concurrency: 6 }, () => {
       assert.match((await worker("a", "x", "--account", "empty")).error, /no login in/)
     }))
 
+  it("detached runners use their job directory while the worker keeps its own cwd", () =>
+    withHome(async ({ run, home, env, cwd }) => {
+      const trace = path.join(home, "trace.cjs")
+      const log = path.join(home, "tree.jsonl")
+      fs.writeFileSync(trace, `require("fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify({
+        pid: process.pid, ppid: process.ppid, cwd: process.cwd(), command: process.argv[2]
+      }) + "\\n")`)
+      env.NODE_OPTIONS = `--require "${trace.replaceAll("\\", "/")}"`
+      const target = path.join(cwd, "target")
+      fs.mkdirSync(target)
+      fs.writeFileSync(path.join(cwd, "brief.md"), "FIRST")
+      const start = await run(["run", "--cli", "codex", "--name", "tree", "--detach", "--cwd", "target", "--prompt-file", "brief.md"])
+      assert.equal(start.cwd, target)
+      assert.match((await run(["wait", "tree"])).result, /FIRST/)
+      const again = await run(["send", "--id", "tree", "--mode", "now", "--prompt", "SECOND"])
+      assert.equal(again.status, "resumed")
+      await run(["wait", "tree"])
+      const processes = fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse)
+      const children = processes.filter((p) => p.command === "app-server")
+      assert.equal(children.length, 2)
+      for (const [i, child] of children.entries()) {
+        const parent = processes.find((p) => p.pid === child.ppid)
+        const caller = processes.find((p) => p.pid === parent.ppid)
+        assert.equal(caller.command, i ? "send" : "run")
+        assert.equal(child.cwd, target)
+        assert.equal(parent.cwd, path.join(home, "jobs", [start, again][i].jobId), JSON.stringify(processes))
+      }
+    }))
+
   it("names and patterns", () => {
     assert.ok(isWorkerName("app-kept.2"))
     for (const bad of ["", "-a", "a b", "run-1", "a/b", "*"]) assert.equal(isWorkerName(bad), false, bad)

@@ -19,7 +19,7 @@ function nextValue(rest, i, token) {
  * Parse cli-delegate argv (without the node/script prefix).
  * Throws ArgError on bad flags. Does not read --prompt-file contents.
  */
-export function parseArgv(argv) {
+export function parseArgv(argv, base = process.cwd()) {
   let [command, ...rest] = argv
   if (command === "--help" || command === "-h") {
     return {
@@ -104,13 +104,14 @@ export function parseArgv(argv) {
   if (options.timeoutGiven && !(options.timeoutMs > 0)) {
     throw new ArgError("--timeout must be a positive number of milliseconds.")
   }
-  options.cwd = path.resolve(win32FromHostPath(options.cwd || process.cwd()))
+  const resolve = (file) => path.resolve(base, win32FromHostPath(file, process.platform, base))
+  options.cwd = options.cwd ? resolve(options.cwd) : base
   if (options.settings && looksLikeSettingsPath(options.settings)) {
-    options.settings = win32FromHostPath(options.settings)
+    options.settings = resolve(options.settings)
   }
   if (options.file) options.file = win32FromHostPath(options.file)
-  if (options.promptFile) options.promptFile = win32FromHostPath(options.promptFile)
-  if (options.schema) options.schema = win32FromHostPath(options.schema)
+  if (options.promptFile) options.promptFile = resolve(options.promptFile)
+  if (options.schema) options.schema = resolve(options.schema)
   return options
 }
 
