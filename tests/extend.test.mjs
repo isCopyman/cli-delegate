@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process"
 import { test } from "node:test"
 
 import {
+  pidRunning,
   runProcess,
   writeExtendUntil,
 } from "../skills/cli-delegate/scripts/lib/spawn.mjs"
@@ -24,6 +25,19 @@ test("a short timeout kills a long child", async () => {
   })
   assert.equal(spawned.exitCode, 124)
   assert.ok(Date.now() - started < 2000)
+})
+
+test("a Windows timeout also ends the grandchild", async () => {
+  if (process.platform !== "win32") return
+  const spawned = await runProcess(process.execPath, ["-e", `
+    const child = require("node:child_process").spawn(process.execPath, ["-e", "setTimeout(() => {}, 8000)"],
+      { windowsHide: true, stdio: "ignore" })
+    console.log(child.pid)
+  `], { timeoutMs: 800 })
+  assert.equal(spawned.exitCode, 124)
+  const pid = Number(spawned.stdout)
+  assert.ok(pid > 0)
+  assert.equal(pidRunning(pid), false)
 })
 
 test("writing the extend file pushes the kill deadline", async () => {

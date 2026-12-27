@@ -149,6 +149,16 @@ export function killProcessTree(pid) {
   const n = Number(pid)
   if (!Number.isFinite(n) || n <= 0) return
   if (process.platform === "win32") {
+    // On a busy Windows host taskkill /T alone can take longer than
+    // the timeout. PowerShell 7 has .NET's recursive Kill overload.
+    const pwsh = which("pwsh")
+    if (pwsh) {
+      const stopped = spawnSync(pwsh, [
+        "-NoProfile", "-NonInteractive", "-Command",
+        `$ErrorActionPreference = 'Stop'; [Diagnostics.Process]::GetProcessById(${n}).Kill($true)`,
+      ], { windowsHide: true, stdio: "ignore" })
+      if (stopped.status === 0 || !pidRunning(n)) return
+    }
     spawnSync("taskkill", ["/PID", String(n), "/T", "/F"], {
       windowsHide: true,
       stdio: "ignore",
