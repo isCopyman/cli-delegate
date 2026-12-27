@@ -4,13 +4,19 @@ Read this for user `config.json` and Claude `--settings`, host permission or pat
 
 Jobs live under `%LOCALAPPDATA%/cli-delegate` or `~/.local/share/cli-delegate` (`CLI_DELEGATE_HOME` overrides). **User config** is `config.json` in that same folder. Hand-copy `config.example.json` from this skill if you are creating it by hand. Inspect with `config`; change with `config get` / `config set`.
 
-This file is a **named directory of Claude `--settings` JSON files and Codex login folders**. Look up the link here. Do not hunt under `~/.claude` for a path the user already named.
+This file stores Claude `--settings` links, Codex login folders and optional Codex defaults. Look up the link here. Do not hunt under `~/.claude` for a path the user already named.
 
 | Key | Meaning |
 |---|---|
 | `claude.settings` | Map of name → absolute path (`config get claude.settings`) |
 | `claude.settings.<name>` | One file. Names are yours (`cpa`, `official`, …). |
+| `codex.fast` | Boolean. `config set codex.fast true` enables fast mode by default. |
+| `codex.effort` | Level. For example, `config set codex.effort high`. |
 | `codex.accounts.<name>` | One folder holding one Codex login: its `CODEX_HOME`. `run --cli codex --account <name>` uses it. |
+
+For Codex `run` and direct `resume`, explicit flags win over configuration. With neither, effort is `xhigh` and the service tier is left to Codex. For `send` to a finished worker, explicit `--fast` / `--no-fast` and `--effort` win, then the worker's saved values (including false), then configuration for missing values. The choices persist on that worker. A running turn keeps its settings. Use `config set codex.fast null` or `config set codex.effort null` to remove a default.
+
+`quota` works offline. It checks the ten most recently modified rollouts in each Codex home, including the default (`account: null`). It returns the newest recorded `rate_limits` sample time (`at`) and usage, window length and reset time for the primary and secondary windows. Times are UTC. Missing data is null. This can be stale. Homes sharing a sessions folder see the same samples. It never checks login files.
 
 A login folder is used in place. Never copy an `auth.json` into a second folder: the vendor renews a login by replacing it, and the copy that renews second is refused. Another account needs its own `codex login` with `CODEX_HOME` set to its folder, or a folder an account manager keeps for it.
 
@@ -34,7 +40,7 @@ Default: omit `--model` and `--effort`. The child CLI uses its own default. Do n
 
 **Two exceptions:**
 - **agy**: print mode has no default model of its own, so omitting `--model` sends `gemini-4-neon-high` (Neon). Pass `--model` for any other id from `models --cli agy`.
-- **Codex**: the user's pick for delegated work. Omitting `--model` sends `gpt-6.3-astra`, omitting `--effort` sends `xhigh`. Pass either to override; which level for what is in [workers.md](workers.md). Levels go to Codex as written, and each model lists its own in `models --cli codex`.
+- **Codex**: the user's pick for delegated work. Omitting `--model` sends `gpt-6.3-astra`, omitting `--effort` uses `codex.effort` or `xhigh`. Pass either to override; which level for what is in [workers.md](workers.md). Levels go to Codex as written, and each model lists its own in `models --cli codex`.
 
 Optional probe only: `models --cli grok|cursor|codex|agy` wraps that vendor's list command (`grok models`, `cursor-agent models`, `codex debug models` slugs, `agy models`). Claude has no list command — `models --cli claude` returns `unsupported`.
 

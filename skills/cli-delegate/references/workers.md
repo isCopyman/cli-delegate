@@ -20,6 +20,22 @@ A pattern is a name, a job id, or a name with `*`. Quote it, or the shell expand
 
 `quietSeconds` of several minutes is normal in a long build. Look at `said` and the worktree before calling it stuck. Do not poll `status` on a timer; `watch` speaks up.
 
+## Hearing from a team
+
+```bash
+node "$D" watch --once 'app-*' --min-ms 540000 --events report,question,error,lost --max-chars 1700
+node "$D" report --id app-login --question --prompt "Keep the old column?"
+node "$D" watch app-login --until 'ready for review|sealed' --timeout 600000
+node "$D" reports app-login app-api --since 2026-01-01T09:00:00Z
+node "$D" status --running 'app-*'
+```
+
+- `--min-ms` counts from watch startup. With no matching event it keeps waiting. A selected question, failed turn, failed job or lost runner flushes the batch immediately. Workers use `report --question` to flag decisions. Old readers see an ordinary report.
+- `--events` accepts `started,report,question,turn,finished,error,lost`. Questions have their own category. `error` selects failures even if you omit `turn` and `finished`. Each set of patterns and event kinds has its own saved position. A shortened message gives the remaining Unicode character count and an exact `show <jobId>` command.
+- `--until` waits for the first matching report (including questions) since startup. Use a JavaScript regular expression without slashes. Optional `--since` includes reports at or after that ISO timestamp. The whole report is searched before any `--max-chars` display limit. Timeout exits 124. This watch leaves the normal cursor alone.
+- `reports` lists matching reports across retained runs in timestamp order. `status --running` prints one text line per live job across workspaces, with minutes, seconds quiet and the last spoken text if available.
+- A detached runner stays in its job directory. The child works in the assigned checkout. The newest job per name survives the 300-job history limit. Old versions can read the recent jobs and retain the new workspace metadata on save. This cannot reconstruct already discarded records.
+
 ## The brief
 
 The worker knows nothing of your conversation. Write to a file:
@@ -42,7 +58,7 @@ A report or an answer is a claim. Check the commit and rerun the decisive test b
 |---|---|
 | `low`, `medium` | Mechanical work with a fixed recipe: renames, moving files, running a list of checks |
 | `high` | The usual choice when the brief says what to build and how it is checked |
-| `xhigh` | Default when omitted. Concurrency, state machines, several modules at once, a cause that is not known yet, reviews |
+| `xhigh` | Default unless configured. Concurrency, state machines, several modules at once, a cause that is not known yet, reviews |
 | `max` | One hard question that `xhigh` got wrong or where a mistake is expensive |
 | `persistent` | Long work with a check to run until it passes. It keeps going by itself, so the brief needs a clear end |
 | `ultra` | Hands parts to its own sub-agents. Avoid it for a worker: you cannot see or talk to those, and they share its folder |
@@ -57,5 +73,7 @@ Without `--account` a Codex worker uses `~/.codex`, whatever account is signed i
 node "$D" config set codex.accounts.second "<ABS_FOLDER>"
 node "$D" run --cli codex --account second --name app-login --detach --cwd "<ABS>" --prompt-file "<ABS_BRIEF>"
 ```
+
+Use `quota` for the latest recorded Codex limits per home. See [config-and-hosts.md](config-and-hosts.md) for the snapshot limits and default speed and effort.
 
 A worker keeps its account when it is continued. A failed turn names the vendor's reason; `usageLimitExceeded` means this account is used up. Another account can only continue the same session when both folders share one `sessions` directory.

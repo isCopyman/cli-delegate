@@ -149,6 +149,11 @@ node $D send --id app-login --mode now --prompt "旧的那一列要留着"
 node $D stop app-login
 ```
 
+[带一队助手](./skills/cli-delegate/references/team.md)时，重复传 `--prompt-file` 拼接公共背景和个人任务，`send` 重复传 `--id` 群发。
+用 `watch --once 'app-*' --min-ms 540000 --events report,question,error,lost --max-chars 1700` 攒一批消息，问题、失败和失联会提前唤醒。
+用 `watch app-login --until '封口'` 等新汇报，`reports 'app-*' --since 2026-01-01T09:00:00Z` 查汇报，`status --running` 只看正在干活的助手。
+Codex 可用 `config set codex.fast true` 和 `config set codex.effort high` 设默认档，`quota` 离线查额度。
+
 怎么写任务书、思考强度怎么选、换账号：[references/workers.md](./skills/cli-delegate/references/workers.md)。
 
 ### 查看最近会话与续跑

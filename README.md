@@ -141,6 +141,10 @@ node "$D" send --id app-login --mode now --prompt "Keep the old column."
 node "$D" stop app-login
 ```
 
+For a [team](./skills/cli-delegate/references/team.md), repeat `--prompt-file` for shared context and an assignment, or repeat `--id` on `send` for a broadcast.
+Use `watch --once 'app-*' --min-ms 540000 --events report,question,error,lost --max-chars 1700`, `watch app-login --until 'ready'`, `reports 'app-*' --since 2026-01-01T09:00:00Z` or `status --running`.
+Codex supports `config set codex.fast true`, `config set codex.effort high` and an offline `quota` snapshot.
+
 Details, effort levels and accounts: [references/workers.md](./skills/cli-delegate/references/workers.md).
 
 ### List recent sessions and resume

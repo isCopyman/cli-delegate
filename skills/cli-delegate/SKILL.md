@@ -86,6 +86,7 @@ Full object (`turns`, `messages`, `continued`, `warnings`, `worktreePath`): [ref
 
 Read a file only when that case comes up.
 
+- [references/team.md](references/team.md) — leading several workers, shared brief template, separate reviews and merging in batches.
 - [references/workers.md](references/workers.md) — named workers: what a brief needs, `watch` / `wait` / `stop` / `report`, accounts, which effort level, what is lost and what is not.
 - [references/send-and-jobs.md](references/send-and-jobs.md) — `send` modes and each CLI's fallback, `turns` / `messages`, timeout / `extend`, per-host shell, cancel, and the full result JSON.
 - [references/flags.md](references/flags.md) — every flag, `resume` with no id, and how `list` picks a row.
