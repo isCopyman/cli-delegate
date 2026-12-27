@@ -85,7 +85,7 @@ const USAGE = `Usage:
   node cli-delegate.mjs run --cli <grok|cursor|claude|codex|agy> [options] <prompt>
   node cli-delegate.mjs resume --cli <grok|cursor|claude|codex|agy> [--id <session>] [prompt]
   node cli-delegate.mjs run --cli codex --name <worker> --detach --cwd <dir> --prompt-file <abs>
-  node cli-delegate.mjs send --id <job|name> --mode now|next|interrupt (--prompt "…" | --prompt-file <abs>)
+  node cli-delegate.mjs send --id <job|name> [--id …] --mode now|next|interrupt (--prompt "…" | --prompt-file <abs>)
   node cli-delegate.mjs report --id <name> (--prompt "…" | --prompt-file <abs>)   # called by a worker
   node cli-delegate.mjs watch [--once] <name|pattern>...   # prints reports and results; --once ends after the first news
   node cli-delegate.mjs wait <name|pattern>... [--timeout <ms>]
@@ -104,7 +104,7 @@ const USAGE = `Usage:
 
 Options for run/resume:
   --cwd <dir>            Workspace (default: current directory)
-  --prompt-file <path>   Task brief from a file (prefer this over a quoted prompt)
+  --prompt-file <path>   Repeat to join files in order with a blank line (also on send)
   --schema <file>        JSON Schema file. Grok/Claude/agy: --json-schema; Codex: --output-schema
   --worktree             New throwaway git worktree from the current checkout HEAD
   --worktree-name <slug> Sticky named lane (implies --worktree). Reuse across runs
@@ -586,8 +586,6 @@ async function cmdSend(options) {
   const id = options.resumeId || options.positional[0]
   if (!id) fail("Pass --id <jobId>.")
   if (!isSendMode(options.mode)) fail("Pass --mode now, next, or interrupt.")
-  let job = findJob(id)
-  if (!job) fail(`Unknown job ${id}`)
   let prompt
   try {
     prompt = loadPrompt(options)
@@ -595,33 +593,46 @@ async function cmdSend(options) {
     fail(error instanceof ArgError ? error.message : error.message)
   }
   if (!prompt) fail("A prompt is required. Pass --prompt or --prompt-file.")
+  const ids = options.ids || [id]
+  const results = await Promise.all(ids.map(async (target) => {
+    try {
+      return await sendOne(target, prompt, options)
+    } catch (error) {
+      return { status: "error", error: error.message, ...error.extra }
+    }
+  }))
+  const failed = results.some((row) => row.status === "error")
+  if (failed) process.exitCode = 1
+  if (results.length === 1) return print(results[0])
+  print({
+    status: failed ? "error" : "success",
+    results: results.map((row, i) => ({ id: ids[i], ...row })),
+  })
+}
+
+async function sendOne(id, prompt, options) {
+  let job = findJob(id)
+  if (!job) fail(`Unknown job ${id}`)
   for (let attempt = 0; attempt < 3; attempt++) {
     // Named: whoever holds the name now, also when that changed a moment ago.
     if (job.name && attempt) job = findJob(job.name)
     if (jobAlive(job)) {
-      let message
-      try {
-        message = enqueueInbox(job.id, { mode: options.mode, prompt })
-      } catch (error) {
-        fail(error.message)
-      }
+      const message = enqueueInbox(job.id, { mode: options.mode, prompt })
       // The runner looks four times a second. One that just finished looks no more.
       for (let i = 0; i < 40 && jobAlive(getJob(job.id)); i++) {
         if (!inboxSummary(job.id).ids.includes(message.messageId)) break
         await new Promise((resolve) => setTimeout(resolve, 50))
       }
       if (jobAlive(getJob(job.id)) || !withdraw(job.id, message.messageId)) {
-        return print({ status: "accepted", messageId: message.messageId, jobId: job.id, mode: options.mode })
+        return { status: "accepted", messageId: message.messageId, jobId: job.id, mode: options.mode }
       }
     }
     if (!job.name || !job.sessionId) {
       fail("job_finished", { hint: "Job has finished. Use resume.", jobId: job.id })
     }
     const started = await continueWorker(options.fast === undefined ? job : { ...job, fast: options.fast }, prompt)
-    if (started.status === "started") return print({ ...started, status: "resumed", from: job.id })
-    if (started.code !== "name_taken") {
-      return print(started, 1)
-    }
+    if (started.status === "started") return { ...started, status: "resumed", from: job.id }
+    if (started.code !== "name_taken") return started
   }
   fail("The worker kept changing while the message was sent. Check status and send again.", { jobId: job.id })
 }

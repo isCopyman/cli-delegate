@@ -51,9 +51,19 @@ export function parseArgv(argv, base = process.cwd()) {
     else if (token === "--effort") options.effort = next()
     else if (token === "--settings") options.settings = next()
     else if (token === "--resume") options.resumeId = next()
-    else if (token === "--id") options.resumeId = next()
+    else if (token === "--id") {
+      options.resumeId = next()
+      if (command === "send") {
+        options.ids ||= []
+        options.ids.push(options.resumeId)
+      }
+    }
     else if (token === "--file") options.file = next()
-    else if (token === "--prompt-file") options.promptFile = next()
+    else if (token === "--prompt-file") {
+      options.promptFile = next()
+      options.promptFiles ||= []
+      options.promptFiles.push(options.promptFile)
+    }
     else if (token === "--prompt") options.explicitPrompt = next()
     else if (token === "--mode") options.mode = next()
     else if (token === "--schema") options.schema = next()
@@ -110,7 +120,10 @@ export function parseArgv(argv, base = process.cwd()) {
     options.settings = resolve(options.settings)
   }
   if (options.file) options.file = win32FromHostPath(options.file)
-  if (options.promptFile) options.promptFile = resolve(options.promptFile)
+  if (options.promptFiles) {
+    options.promptFiles = options.promptFiles.map(resolve)
+    options.promptFile = options.promptFiles.at(-1)
+  }
   if (options.schema) options.schema = resolve(options.schema)
   return options
 }
@@ -134,15 +147,17 @@ export function loadPrompt(options) {
     if (options.prompt) {
       throw new ArgError("Pass either --prompt-file or a positional prompt, not both.")
     }
-    let text
-    try {
-      text = fs.readFileSync(options.promptFile, "utf8")
-    } catch (error) {
-      throw new ArgError(`Cannot read --prompt-file ${options.promptFile}: ${error.message}`)
-    }
-    const prompt = text.replace(/^\uFEFF/, "")
-    if (!prompt.trim()) throw new ArgError("--prompt-file is empty.")
-    return prompt
+    return (options.promptFiles || [options.promptFile]).map((file) => {
+      let text
+      try {
+        text = fs.readFileSync(file, "utf8")
+      } catch (error) {
+        throw new ArgError(`Cannot read --prompt-file ${file}: ${error.message}`)
+      }
+      const prompt = text.replace(/^\uFEFF/, "")
+      if (!prompt.trim()) throw new ArgError("--prompt-file is empty.")
+      return prompt
+    }).join("\n\n")
   }
   return options.prompt || ""
 }

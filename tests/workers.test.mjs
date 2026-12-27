@@ -312,6 +312,37 @@ describe("workers", { concurrency: 6 }, () => {
       assert.ok(JSON.parse(out).result.includes(text))
     }))
 
+  it("run and send combine prompt files in order, stripping each BOM", () =>
+    withHome(async ({ run, cwd }) => {
+      fs.writeFileSync(path.join(cwd, "context"), "\uFEFFShared")
+      fs.writeFileSync(path.join(cwd, "task"), "\uFEFFIndividual")
+      const files = ["--prompt-file", "context", "--prompt-file", "task"]
+      const start = await run(["run", "--cli", "codex", "--name", "pair", "--detach", ...files])
+      assert.equal(start.code, 0)
+      const first = (await run(["wait", "pair"])).result
+      await run(["send", "--id", "pair", "--mode", "next", ...files])
+      const second = (await run(["wait", "pair"])).result
+      assert.ok(first.includes("Shared\n\nIndividual") && second.includes("Shared\n\nIndividual"))
+      const missing = await run(["send", "--id", "pair", "--mode", "now", "--prompt-file", "missing", ...files])
+      assert.match(missing.error, /missing/)
+    }))
+
+  it("send returns one receipt per target despite missing and failed workers", () =>
+    withHome(async ({ run, worker }) => {
+      await worker("idle", "FIRST")
+      await run(["wait", "idle"])
+      await worker("busy", "[[HOLD:10000]] SECOND")
+      const reply = await run(["send", "--id", "missing", "--id", "busy", "--id", "idle", "--mode", "now", "--prompt", "NEWS"])
+      assert.equal(reply.code, 1)
+      assert.deepEqual(reply.results.map((r) => [r.id, r.status]),
+        [["missing", "error"], ["busy", "accepted"], ["idle", "resumed"]])
+      assert.match(reply.results[0].error, /Unknown job/)
+      for (const name of ["busy", "idle"]) assert.match((await run(["wait", name])).result, /NEWS/)
+      const both = await run(["send", "--id", "busy", "--id", "idle", "--mode", "next", "--prompt", "MORE"])
+      assert.equal(both.code, 0)
+      assert.ok(both.results.every((r) => r.status === "resumed"))
+    }))
+
   it("names and patterns", () => {
     assert.ok(isWorkerName("app-kept.2"))
     for (const bad of ["", "-a", "a b", "run-1", "a/b", "*"]) assert.equal(isWorkerName(bad), false, bad)
