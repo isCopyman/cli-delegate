@@ -1,6 +1,6 @@
 # 运行中给子代理发消息：`send`（立即插话 / 下一条 / 打断再继续）
 
-状态：设计已定（2026-11-15），待实现。实测探针在 `probe-{claude,codex,grok}.mjs`。
+原始设计记录（2026-11-15）。当前行为见 [send 与任务说明](../skills/cli-delegate/references/send-and-jobs.md)。
 
 ## 为什么
 
@@ -20,7 +20,7 @@
 |---|---|---|---|---|
 | Claude 2.1.322 | `claude -p --input-format stream-json --output-format stream-json --verbose` + 现有参数 | 往 stdin 写一条 `{"type":"user","message":{...}}`；回合中写入会在下一个工具边界并入当前回合（实测：只有一个 result，最终回复带上了插话要求） | 回合结束（`result` 事件）后再写 user 消息 | 写 `{"type":"control_request","request_id":…,"request":{"subtype":"interrupt"}}`，立即收到 `control_response success`，当前回合以 `result` subtype `error_during_execution` 结束；随后写 user 消息开新回合 |
 | Codex 0.167.1 | `codex app-server`（stdio JSON-RPC）：`initialize` → `initialized` 通知 → `thread/start`（或 `thread/resume`）→ `turn/start` | `turn/steer {threadId, expectedTurnId, input}`，回复 `{turnId}`，随后出现 userMessage item，同一回合最终回复体现插话 | `turn/completed` 后 `turn/start` | `turn/interrupt {threadId, turnId}` → `turn/completed` status `interrupted` → `turn/start` |
-| Grok 1.0.77 | `grok agent [--always-approve] [-m] [--effort] stdio`（ACP）：`initialize` → `session/new`（或 `session/load` 续会话）→ `session/prompt` | `_x.ai/interject {sessionId, text, content, interjectionId}`，回复 `{"status":"queued"}`，安全点并入当前回合（实测通过） | 上一个 `session/prompt` 返回后再发 | `session/cancel` 通知 → 等 `session/prompt` 返回（stopReason cancelled）→ 新 `session/prompt`（已在用） |
+| Grok 1.0.77 | `grok agent [--always-approve] [-m] [--effort] stdio`（ACP）：`initialize` → `session/new`（或 `session/load` 续会话）→ `session/prompt` | `_x.ai/interject {sessionId, text, content, interjectionId}`，回复 `{"status":"queued"}`，安全点并入当前回合（实测通过） | 上一个 `session/prompt` 返回后再发 | `session/cancel` 通知 → 等 `session/prompt` 返回（stopReason cancelled）→ 新 `session/prompt` |
 | agy（2026-11-29） | `agy -p= --input-format stream-json --output-format stream-json`。启动即有 `init.conversation_id`。续聊加 `--conversation <id>` | 没有中途注入。写成下一条 user 行，回执 `fallback-next` | 立刻往 stdin 写 `{"event":"user","message":{"role":"user","content":"…"}}`，agy 自己排队，每行一轮，结果取 `result.response` | 没有取消 event。杀进程，用 init 里的 id `--conversation` 拉起新进程再发这条消息 |
 | Cursor | 无常驻协议 | 不支持：退化为 `next` 并在回执里标明 | 子进程结束后 `resume` | 杀进程树后 `resume` |
 
