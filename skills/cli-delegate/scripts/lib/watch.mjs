@@ -65,7 +65,7 @@ function minutes(job) {
 
 function eventKind(event) {
   if (event.type === "report" && event.question) return "question"
-  if (event.status === "error" || event.status === "failed") return "error"
+  if (["error", "failed", "partial"].includes(event.status)) return "error"
   return event.type
 }
 

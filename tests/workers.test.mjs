@@ -574,6 +574,43 @@ describe("workers", { concurrency: 6 }, () => {
       assert.equal(fake().split("turn effort=").length - 1, 2)
     }))
 
+  it("a filtered watch wakes immediately on a real partial/124 timeout and reports it once", { timeout: 20000 }, () =>
+    withHome(async ({ home, worker, run }) => {
+      const args = ["watch", "--once", "timed", "--min-ms", "30000", "--events", "report,question,error,lost"]
+      const first = run(args, { open: true })
+      await until("watch cursor", () => fs.existsSync(path.join(home, "watch")))
+      await worker("timed", "[[HOLD:15000]] slow", "--timeout", "1500")
+      const final = await run(["wait", "timed"])
+      assert.equal(final.status, "partial")
+      assert.equal(final.exitCode, 124)
+      const timer = setTimeout(() => first.kill(), 5000)
+      const result = await first.done
+      clearTimeout(timer)
+      assert.equal(result.code, 0)
+      assert.match(result.out, /\[timed\] finished \(partial, .*timeout/)
+      await run(["report", "--id", "timed", "--question", "--prompt", "Retry?"])
+      const second = run(args, { open: true })
+      const guard = setTimeout(() => second.kill(), 5000)
+      const next = await second.done
+      clearTimeout(guard)
+      assert.equal(next.out.trim(), "[timed] question: Retry?")
+    }))
+
+  it("error watches catch partial turns but skip requested interruptions and stops", () =>
+    withHome(async ({ env, home, run, cwd }) => {
+      const first = run(["watch", "--once", "check", "--min-ms", "30000", "--events", "error"], { open: true })
+      await until("watch cursor", () => fs.existsSync(path.join(home, "watch")))
+      const id = "run-check"
+      recordJob({ id, name: "check", cli: "codex", cwd, status: "stopped" }, env)
+      appendEvent(id, { type: "turn", status: "interrupted", text: "cancelled" }, env)
+      appendEvent(id, { type: "turn", status: "partial", text: "timed out" }, env)
+      appendEvent(id, { type: "finished", status: "stopped" }, env)
+      const timer = setTimeout(() => first.kill(), 5000)
+      const result = await first.done
+      clearTimeout(timer)
+      assert.equal(result.out.trim(), "[check] answered, goes on (partial): timed out")
+    }))
+
   it("names and patterns", () => {
     assert.ok(isWorkerName("app-kept.2"))
     for (const bad of ["", "-a", "a b", "run-1", "a/b", "*"]) assert.equal(isWorkerName(bad), false, bad)
