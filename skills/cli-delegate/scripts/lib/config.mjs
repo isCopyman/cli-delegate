@@ -43,8 +43,8 @@ function assertAlias(name) {
   }
 }
 
-function resolveSettingsPath(raw) {
-  return path.resolve(win32FromHostPath(String(raw).trim()))
+function resolveSettingsPath(raw, base = process.cwd()) {
+  return path.resolve(base, win32FromHostPath(String(raw).trim(), process.platform, base))
 }
 
 function stripComments(value) {
@@ -57,11 +57,11 @@ function stripComments(value) {
   return out
 }
 
-function normalizeSettingsMap(raw) {
+function normalizeSettingsMap(raw, base) {
   const settings = {}
   if (typeof raw === "string" && raw.trim()) {
     // Old single-path shape: keep the file findable under a name.
-    settings.default = resolveSettingsPath(raw)
+    settings.default = resolveSettingsPath(raw, base)
     return settings
   }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return settings
@@ -70,15 +70,15 @@ function normalizeSettingsMap(raw) {
     if (!isSettingsAlias(name)) continue
     if (item == null || item === "" || item === "null") continue
     if (typeof item === "string" && item.trim()) {
-      settings[name] = resolveSettingsPath(item)
+      settings[name] = resolveSettingsPath(item, base)
     }
   }
   return settings
 }
 
-export function normalizeConfig(raw) {
+export function normalizeConfig(raw, accountBase) {
   const src = stripComments(raw && typeof raw === "object" ? raw : {})
-  const codex = { accounts: normalizeSettingsMap(src.codex?.accounts) }
+  const codex = { accounts: normalizeSettingsMap(src.codex?.accounts, accountBase) }
   if (typeof src.codex?.fast === "boolean") codex.fast = src.codex.fast
   if (typeof src.codex?.effort === "string" && src.codex.effort.trim()) codex.effort = src.codex.effort.trim()
   return {
@@ -102,13 +102,13 @@ export function loadConfig(env = process.env) {
   } catch (error) {
     throw new ConfigError(`${file} is not valid JSON: ${error.message}`)
   }
-  return normalizeConfig(parsed)
+  return normalizeConfig(parsed, path.dirname(file))
 }
 
 export function saveConfig(config, env = process.env) {
   const file = configPath(env)
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  const normalized = normalizeConfig(config)
+  const normalized = normalizeConfig(config, path.dirname(file))
   fs.writeFileSync(file, `${JSON.stringify(normalized, null, 2)}\n`, "utf8")
   return file
 }

@@ -12,7 +12,7 @@ This file stores Claude `--settings` links, Codex login folders and optional Cod
 | `claude.settings.<name>` | One file. Names are yours (`cpa`, `official`, …). |
 | `codex.fast` | Boolean. `config set codex.fast true` enables fast mode by default. |
 | `codex.effort` | Level. For example, `config set codex.effort high`. |
-| `codex.accounts.<name>` | One folder holding one Codex login: its `CODEX_HOME`. `run --cli codex --account <name>` uses it. |
+| `codex.accounts.<name>` | One folder holding one Codex login (`CODEX_HOME`). Relative folders in `config.json` resolve from its directory. `run --cli codex --account <name>` uses it. |
 
 For Codex `run` and direct `resume`, explicit flags win over configuration. With neither, effort is `xhigh` and the service tier is left to Codex. For `send` to a finished worker, explicit `--fast` / `--no-fast` and `--effort` win, then the worker's saved values (including false), then configuration for missing values. The choices persist on that worker. A running turn keeps its settings. Use `config set codex.fast null` or `config set codex.effort null` to remove a default.
 

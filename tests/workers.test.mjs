@@ -611,6 +611,25 @@ describe("workers", { concurrency: 6 }, () => {
       assert.equal(result.out.trim(), "[check] answered, goes on (partial): timed out")
     }))
 
+  it("relative account directories in config resolve beside the file for detached runs and send", () =>
+    withHome(async ({ home, run, worker, fake }) => {
+      const folder = path.join(home, "accounts", "second")
+      fs.mkdirSync(folder, { recursive: true })
+      fs.writeFileSync(path.join(folder, "auth.json"), "{}")
+      fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({
+        codex: { accounts: { second: "./accounts/second" } },
+      }))
+      const start = await worker("relative", "FIRST", "--account", "second")
+      assert.equal(start.status, "started", start.error)
+      await run(["wait", "relative"])
+      assert.equal((await run(["config", "get", "codex.accounts.second"])).value, folder)
+      await run(["config", "set", "codex.effort", "high"])
+      const again = await run(["send", "--id", "relative", "--mode", "next", "--prompt", "SECOND"])
+      assert.equal(again.status, "resumed")
+      await run(["wait", "relative"])
+      assert.equal(fake().split("home " + folder).length, 3)
+    }))
+
   it("names and patterns", () => {
     assert.ok(isWorkerName("app-kept.2"))
     for (const bad of ["", "-a", "a b", "run-1", "a/b", "*"]) assert.equal(isWorkerName(bad), false, bad)
