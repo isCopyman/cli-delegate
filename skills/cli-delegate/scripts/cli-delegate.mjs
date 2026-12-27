@@ -57,7 +57,7 @@ import {
   writeJobExtend,
   writeJobResult,
 } from "./lib/state.mjs"
-import { waitFor, watch } from "./lib/watch.mjs"
+import { reportsSince, waitFor, waitForReport, watch } from "./lib/watch.mjs"
 import {
   NameTakenError,
   appendEvent,
@@ -88,9 +88,11 @@ const USAGE = `Usage:
   node cli-delegate.mjs send --id <job|name> [--id …] --mode now|next|interrupt (--prompt "…" | --prompt-file <abs>)
   node cli-delegate.mjs report --id <name> (--prompt "…" | --prompt-file <abs>)   # called by a worker
   node cli-delegate.mjs watch [--once] <name|pattern>...   # prints reports and results; --once ends after the first news
+  node cli-delegate.mjs watch <name> --until <report-regex> [--since <ISO>] [--timeout <ms>]
+  node cli-delegate.mjs reports <name|pattern>... [--since <ISO>]
   node cli-delegate.mjs wait <name|pattern>... [--timeout <ms>]
   node cli-delegate.mjs stop <name|pattern>...
-  node cli-delegate.mjs status [<name|pattern>...] [--cli <name>] [--cwd <dir>]
+  node cli-delegate.mjs status [--running] [<name|pattern>...] [--cli <name>] [--cwd <dir>]
   node cli-delegate.mjs show <job|name>
   node cli-delegate.mjs extend [--id <jobId>] [--timeout <ms>]
   node cli-delegate.mjs extract --file <jsonl> [--max-chars N]
@@ -697,6 +699,17 @@ async function cmdWait(options) {
 }
 
 function cmdStatus(options) {
+  if (options.running) {
+    const cli = options.cli ? requireCli(options.cli) : null
+    const patterns = options.positional.length || options.resumeId ? chosen(options) : ["*"]
+    for (const job of matchJobs(patterns)) {
+      if ((cli && cli !== job.cli) || !jobAlive(job)) continue
+      const row = workerRow(job)
+      const said = (row.said || "-").replace(/\s+/gu, " ")
+      process.stdout.write(`${row.name || row.jobId}\t${row.minutes ?? "?"} min\tquiet ${row.quietSeconds ?? "?"}s\t${said}\n`)
+    }
+    return
+  }
   if (options.positional.length || options.resumeId) {
     return print({ status: "success", workers: matchJobs(chosen(options)).map((job) => workerRow(job)) })
   }
@@ -879,6 +892,12 @@ async function main() {
     await cmdSend(parsed)
   } else if (parsed.command === "report") {
     cmdReport(parsed)
+  } else if (parsed.command === "reports") {
+    print({ status: "success", reports: reportsSince(chosen(parsed), parsed.since) })
+  } else if (parsed.command === "watch" && parsed.until) {
+    await waitForReport(chosen(parsed), {
+      until: parsed.until, since: parsed.since, timeoutMs: parsed.timeoutGiven ? parsed.timeoutMs : Infinity,
+    })
   } else if (parsed.command === "watch") {
     await watch(chosen(parsed), { once: parsed.once })
   } else if (parsed.command === "wait") {

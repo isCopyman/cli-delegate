@@ -7,7 +7,7 @@ import { describe, it } from "node:test"
 import { pathToFileURL } from "node:url"
 
 import { loadState, recordJob } from "../skills/cli-delegate/scripts/lib/state.mjs"
-import { isWorkerName, matcher, writePulse } from "../skills/cli-delegate/scripts/lib/workers.mjs"
+import { appendEvent, isWorkerName, matcher, writePulse } from "../skills/cli-delegate/scripts/lib/workers.mjs"
 
 const runner = path.resolve("skills/cli-delegate/scripts/cli-delegate.mjs")
 const shims = path.resolve("tests/fixtures/shims")
@@ -373,6 +373,58 @@ describe("workers", { concurrency: 6 }, () => {
       await run(["config", "set", "codex.fast", "false"])
       assert.equal((await run(["config", "set", "codex.fast", "null"])).value, null)
       assert.equal((await run(["config", "get", "codex.fast"])).value, null)
+    }))
+
+  it("reports collects timestamped reports across names and earlier jobs since a cutoff", () =>
+    withHome(async ({ run, env, cwd }) => {
+      const since = "2026-01-01T04:00:00+02:00"
+      for (const [i, name] of ["one", "two", "one", "other"].entries()) {
+        const id = "run-" + i
+        const at = new Date(Date.parse(since) + i * 1000).toISOString()
+        recordJob({ id, name, cwd, status: "success", cli: "codex", createdAt: at }, env)
+        appendEvent(id, { at: "2025-12-01T00:00:00Z", type: "report", text: "before" }, env)
+        appendEvent(id, { at, type: "report", text: "item " + i }, env)
+        appendEvent(id, { at, type: "turn", text: "not a report" }, env)
+      }
+      const rows = await run(["reports", "one", "tw*", "--since", since])
+      assert.deepEqual(rows.reports.map((r) => [r.name, r.jobId, r.text]), [
+        ["one", "run-0", "item 0"], ["two", "run-1", "item 1"], ["one", "run-2", "item 2"],
+      ])
+      assert.match((await run(["reports", "*", "--since", "no"])).error, /--since/)
+    }))
+
+  it("watch --until matches a fresh report from the right worker without moving watch", () =>
+    withHome(async ({ run, env, cwd }) => {
+      const since = "2026-01-01T00:00:00Z"
+      for (const id of ["one", "two"]) {
+        recordJob({ id, name: id, cwd, status: "running", cli: "codex", pid: process.pid }, env)
+        appendEvent(id, { at: since, type: "report", text: "old 封口 0" }, env)
+      }
+      const args = ["watch", "one", "--until", "封口 \\d+", "--timeout", "6000"]
+      const first = run(args, { open: true })
+      await sleep(700)
+      appendEvent("two", { type: "report", text: "another 封口 1" }, env)
+      appendEvent("one", { type: "turn", text: "turn 封口 2" }, env)
+      appendEvent("one", { type: "report", text: "unrelated" }, env)
+      appendEvent("one", { type: "report", text: "new 封口 3" }, env)
+      const result = await first.done
+      for (const id of ["one", "two"]) recordJob({ id, name: id, cwd, status: "success" }, env)
+      assert.equal(result.out.trim(), "[one] report: new 封口 3")
+      assert.equal((await run([...args, "--since", since], { open: true }).done).out.trim(), "[one] report: old 封口 0")
+      assert.equal(fs.existsSync(path.join(env.CLI_DELEGATE_HOME, "watch")), false)
+      assert.match((await run(["watch", "one", "--until", "["])).error, /--until/)
+    }))
+
+  it("status --running prints one line per live worker", () =>
+    withHome(async ({ run, env, cwd }) => {
+      const createdAt = new Date(Date.now() - 180000).toISOString()
+      for (const name of ["active", "done", "lost"]) {
+        recordJob({ id: name, name, cwd, createdAt, status: name === "done" ? "success" : "running" }, env)
+      }
+      writePulse("active", { pid: process.pid, activityAt: Date.now() - 9000, said: "one\ntwo" }, env)
+      const rows = await run(["status", "--running"], { open: true }).done
+      recordJob({ id: "active", name: "active", cwd, status: "success" }, env)
+      assert.match(rows.out.trim(), /^active\s+3 min\s+quiet \d+s\s+one two$/)
     }))
 
   it("names and patterns", () => {

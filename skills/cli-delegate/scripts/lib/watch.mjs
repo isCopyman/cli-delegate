@@ -23,6 +23,39 @@ export async function waitFor(jobs, { timeoutMs = Infinity, env = process.env } 
   return true
 }
 
+/** Read across all runs of each name. This cursor is private to the query. */
+export function reportsSince(patterns, since = 0, places = new Map(), env = process.env) {
+  const reports = []
+  for (const job of matchJobs(patterns, env, { all: true }).reverse()) {
+    const { events, next } = readEvents(job.id, places.get(job.id) || 0, env)
+    places.set(job.id, next)
+    for (const event of events) {
+      if (event.type !== "report" || !(Date.parse(event.at) >= since)) continue
+      reports.push({ name: job.name || null, jobId: job.id, at: event.at, text: event.text,
+        ...(event.question && { question: true }) })
+    }
+  }
+  return reports.sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+}
+
+export async function waitForReport(patterns, { until, since = Date.now(), timeoutMs = Infinity }) {
+  const deadline = Date.now() + timeoutMs
+  const places = new Map()
+  for (;;) {
+    const match = reportsSince(patterns, since, places).find((row) => until.test(row.text))
+    if (match) {
+      process.stdout.write(`[${match.name || match.jobId}] ${match.question ? "question" : "report"}: ${match.text}\n`)
+      return
+    }
+    const left = deadline - Date.now()
+    if (left <= 0) {
+      process.exitCode = 124
+      return
+    }
+    await sleep(Math.min(POLL_MS, left))
+  }
+}
+
 function minutes(job) {
   const ms = Date.now() - Date.parse(job.createdAt || "")
   return Number.isFinite(ms) ? `, ${Math.round(ms / 60000)} min` : ""

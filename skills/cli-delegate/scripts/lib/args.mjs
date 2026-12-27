@@ -80,6 +80,19 @@ export function parseArgv(argv, base = process.cwd()) {
     else if (token === "--account") options.account = next()
     else if (token === "--job-id") options.jobId = next()
     else if (token === "--detach") options.detach = true
+    else if (token === "--running" && command === "status") options.running = true
+    else if (token === "--since" && ["reports", "watch"].includes(command)) {
+      options.since = Date.parse(next())
+      if (!Number.isFinite(options.since)) throw new ArgError("--since takes an ISO timestamp.")
+    }
+    else if (token === "--until" && command === "watch") {
+      const pattern = next()
+      try {
+        options.until = new RegExp(pattern, "u")
+      } catch (error) {
+        throw new ArgError(`Invalid --until: ${error.message}`)
+      }
+    }
     else if (token === "--once") options.once = true
     else if (token === "--no-note") options.noNote = true
     else if (token === "--limit") options.limit = Number(next())
@@ -100,6 +113,9 @@ export function parseArgv(argv, base = process.cwd()) {
     } else {
       options.positional.push(token)
     }
+  }
+  if (command === "watch" && options.since !== undefined && !options.until) {
+    throw new ArgError("Use --since with watch --until or reports.")
   }
   options.prompt = options.positional.join(" ").trim()
   if (options.limit !== undefined && (!Number.isSafeInteger(options.limit) || options.limit < 1)) {
