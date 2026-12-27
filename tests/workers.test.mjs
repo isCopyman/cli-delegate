@@ -45,7 +45,7 @@ async function withHome(fn) {
     child.stderr.setEncoding("utf8").on("data", (chunk) => (err += chunk))
     const done = new Promise((resolve) => child.on("close", (code) => resolve({ code, out, err })))
     if (options.open) {
-      open.push(child)
+      open.push({ child, done })
       return { done, text: () => out, kill: () => (child.kill(), done) }
     }
     return done.then(({ code }) => {
@@ -63,7 +63,8 @@ async function withHome(fn) {
     await fn({ home, cwd, env, run, worker, fake })
   } finally {
     await run(["stop", "*"])
-    for (const child of open) child.kill()
+    for (const { child } of open) child.kill()
+    await Promise.all(open.map(({ done }) => done))
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
 }
