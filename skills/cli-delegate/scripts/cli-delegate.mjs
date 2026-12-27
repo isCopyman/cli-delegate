@@ -65,6 +65,7 @@ import {
   claimName,
   clip,
   findJob,
+  findJobs,
   jobAlive,
   jobStatusNow,
   matchJobs,
@@ -598,9 +599,12 @@ async function cmdSend(options) {
   }
   if (!prompt) fail("A prompt is required. Pass --prompt or --prompt-file.")
   const ids = options.ids || [id]
-  const results = await Promise.all(ids.map(async (target) => {
+  const deliveries = new Map()
+  const results = await Promise.all(findJobs(ids).map(async (job, i) => {
+    if (!job) return { status: "error", error: `Unknown job ${ids[i]}` }
     try {
-      return await sendOne(target, prompt, options)
+      if (!deliveries.has(job.id)) deliveries.set(job.id, sendOne(job, prompt, options))
+      return await deliveries.get(job.id)
     } catch (error) {
       return { status: "error", error: error.message, ...error.extra }
     }
@@ -614,9 +618,7 @@ async function cmdSend(options) {
   })
 }
 
-async function sendOne(id, prompt, options) {
-  let job = findJob(id)
-  if (!job) fail(`Unknown job ${id}`)
+async function sendOne(job, prompt, options) {
   for (let attempt = 0; attempt < 3; attempt++) {
     // Named: whoever holds the name now, also when that changed a moment ago.
     if (job.name && attempt) job = findJob(job.name)

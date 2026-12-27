@@ -547,6 +547,33 @@ describe("workers", { concurrency: 6 }, () => {
       assert.ok(!JSON.stringify(result).includes(JSON.stringify(home).slice(1, -1)))
     }))
 
+  it("send delivers once per job and returns a receipt for every spelling", () =>
+    withHome(async ({ worker, run, fake }) => {
+      const job = await worker("Alpha", "[[HOLD:12000]] START")
+      await until("first turn", () => fake().includes("holding"))
+      const targets = ["Alpha", "missing", "Alpha", "ALPHA", job.jobId]
+      const sent = await run(["send", ...targets.flatMap((id) => ["--id", id]), "--mode", "now", "--prompt", "NEWS"])
+      assert.deepEqual(sent.results.map((r) => r.id), targets)
+      assert.equal(sent.results[1].status, "error")
+      const delivered = sent.results.filter((row) => row.status === "accepted")
+      assert.equal(delivered.length, 4)
+      assert.equal(new Set(delivered.map((row) => row.messageId)).size, 1)
+      const final = await run(["wait", "Alpha"])
+      assert.equal(final.messages.length, 1)
+      assert.equal(final.result.split("NEWS").length, 2)
+    }))
+
+  it("send resumes an idle worker only once for name and job ID aliases", () =>
+    withHome(async ({ worker, run, fake }) => {
+      const first = await worker("idle", "FIRST")
+      await run(["wait", "idle"])
+      const sent = await run(["send", "--id", first.jobId, "--id", "IDLE", "--mode", "next", "--prompt", "NEXT"])
+      assert.deepEqual(sent.results.map((row) => row.status), ["resumed", "resumed"])
+      assert.equal(sent.results[0].jobId, sent.results[1].jobId)
+      await run(["wait", "idle"])
+      assert.equal(fake().split("turn effort=").length - 1, 2)
+    }))
+
   it("names and patterns", () => {
     assert.ok(isWorkerName("app-kept.2"))
     for (const bad of ["", "-a", "a b", "run-1", "a/b", "*"]) assert.equal(isWorkerName(bad), false, bad)

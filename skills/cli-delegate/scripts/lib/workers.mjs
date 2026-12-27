@@ -137,16 +137,17 @@ function newestFirst(a, b) {
   return String(b.createdAt || "").localeCompare(String(a.createdAt || ""))
 }
 
-/** A job by id, or the newest job with that name. */
+/** Resolve the whole recipient list before any send can change a name's owner. */
+export function findJobs(refs, env = process.env) {
+  const jobs = listJobs({ limit: Infinity }, env).sort(newestFirst)
+  return refs.map((ref) => {
+    const name = String(ref).toLowerCase()
+    return jobs.find((job) => job.id === ref) || jobs.find((job) => job.name?.toLowerCase() === name) || null
+  })
+}
+
 export function findJob(ref, env = process.env) {
-  if (!ref) return null
-  const jobs = listJobs({ limit: Infinity }, env)
-  const name = String(ref).toLowerCase()
-  return (
-    jobs.find((job) => job.id === ref) ||
-    jobs.sort(newestFirst).find((job) => job.name?.toLowerCase() === name) ||
-    null
-  )
+  return ref ? findJobs([ref], env)[0] : null
 }
 
 export class NameTakenError extends Error {

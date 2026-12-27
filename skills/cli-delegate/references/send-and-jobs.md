@@ -8,7 +8,7 @@ Read this before `send`, before a long background `run` or `resume`, or when you
 node "/absolute/path/to/this-skill/scripts/cli-delegate.mjs" send --id "<JOB_ID>" --mode now|next|interrupt --prompt-file "<ABS_TEXT>"
 ```
 
-Repeat `--id` to deliver one message concurrently to several workers. For example, `send --id app-login --id app-api --mode now --prompt-file context.md --prompt-file change.md` delivers both files to **both** workers. Send separate commands for different assignments. A multi-target response has `results` in input order with each requested `id` and its receipt or error. Any failure sets exit code 1 without cancelling the others. A single target keeps the original receipt.
+Repeat `--id` to deliver one message concurrently to several workers. For example, `send --id app-login --id app-api --mode now --prompt-file context.md --prompt-file change.md` delivers both files to **both** workers. Send separate commands for different assignments. A multi-target response has `results` in input order with each requested `id` and its receipt or error. Repeated names, case variants and IDs resolving to the same job share one delivery and the same receipt. Any failure sets exit code 1 without cancelling the others. A single target keeps the original receipt.
 
 | `--mode` | When a turn is running | When nothing is running |
 |---|---|---|
